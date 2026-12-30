@@ -3,7 +3,6 @@ import { ApiError } from "../../shared/errors/ApiError.js";
 import { HTTP_STATUS } from "../../shared/constants/httpStatus.js";
 import { fileService } from "../files/file.service.js";
 import { FILE_TYPES } from "../files/file.constants.js";
-import { hashToken } from "../../shared/utils/crypto.js";
 
 const getCurrentUser = async (userId) => {
 	const user = await userRepository.findUserById(userId);
@@ -36,17 +35,17 @@ const updateProfile = async (userId, updates) => {
 	return user.toJSON();
 };
 
-const changePassword = async (userId, credentials, refreshToken) => {
+const changePassword = async (userId, credentials, sessionId) => {
 	const user = await userRepository.findUserByIdWithPassword(userId);
 	if (!user) throw new ApiError(HTTP_STATUS.NOT_FOUND, "User not found");
 
 	if (!(await user.comparePassword(credentials.currentPassword))) {
-		throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Current password is incorrect.");
+		throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Current password is incorrect.");
 	}
 
 	user.password = credentials.newPassword;
 	await user.save();
-	await userRepository.revokeOtherSessions(userId, refreshToken ? hashToken(refreshToken) : null);
+	await userRepository.revokeOtherSessions(userId, sessionId);
 	return user.toJSON();
 };
 

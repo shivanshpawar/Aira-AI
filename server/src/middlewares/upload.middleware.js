@@ -1,4 +1,5 @@
 import multer from "multer";
+import { MAX_FILE_BYTES } from "../modules/files/file.constants.js";
 
 const storage = multer.memoryStorage();
 
@@ -7,8 +8,9 @@ const upload = multer({
 	storage,
 
 	limits: {
-		fileSize: 10 * 1024 * 1024,
+		fileSize: MAX_FILE_BYTES,
 		files: 1,
+		fields: 0,
 	},
 });
 

@@ -57,11 +57,17 @@ export const authRepository = {
 		);
 	},
 
-	async revokeSession(sessionId) {
-		return Session.findByIdAndUpdate(
-			sessionId,
-			{ isRevoked: true },
-			{ returnDocument: "after" },
-		);
+	async findSessionUser(sessionId, userId) {
+		const session = await Session.findOne({
+			_id: sessionId,
+			user: userId,
+			isRevoked: false,
+			expiresAt: { $gt: new Date() },
+		}).select("user").populate("user", "role").lean();
+		return session?.user;
+	},
+
+	async revokeSessionByToken(refreshToken) {
+		await Session.updateOne({ refreshToken }, { $set: { isRevoked: true } });
 	},
 };

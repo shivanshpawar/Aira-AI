@@ -1,36 +1,18 @@
 import axios from "axios";
+import { MAX_FILE_BYTES } from "../../files/file.constants.js";
 
-const downloadAsBuffer = async (url) => {
-
-	// Preserve raw bytes for binary attachments such as images and PDFs.
+const downloadAsBuffer = async (url, signal) => {
 	const response = await axios.get(url, {
+		signal,
+		timeout: 30000,
+		maxContentLength: MAX_FILE_BYTES,
 		responseType: "arraybuffer",
 	});
-
 	return Buffer.from(response.data);
-
-};
-
-const downloadAsBase64 = async (url) => {
-
-	const buffer = await downloadAsBuffer(url);
-
-	return buffer.toString("base64");
-
-};
-
-const downloadAsText = async (url) => {
-
-	const response = await axios.get(url, {
-		responseType: "text",
-	});
-
-	return response.data;
-
 };
 
 export const downloadUtil = {
 	downloadAsBuffer,
-	downloadAsBase64,
-	downloadAsText,
+	downloadAsBase64: async (url, signal) => (await downloadAsBuffer(url, signal)).toString("base64"),
+	downloadAsText: async (url, signal) => (await downloadAsBuffer(url, signal)).toString("utf8"),
 };

@@ -77,6 +77,10 @@ const chatSchema = new mongoose.Schema({
 		},
 	},
 
+	historyVersion: { type: Number, default: 0 },
+	operationId: { type: String, select: false },
+	operationUntil: { type: Date, select: false },
+
 	summary: {
 		content: {
 			type: String,
@@ -102,7 +106,10 @@ const chatSchema = new mongoose.Schema({
 // Serve a user's chat list in newest-activity order without scanning other users' chats.
 chatSchema.index({
 	user: 1,
-	lastMessageAt: -1
+	isArchived: 1,
+	isPinned: -1,
+	lastMessageAt: -1,
+	_id: -1,
 });
 
 export const Chat = mongoose.model("Chat", chatSchema);

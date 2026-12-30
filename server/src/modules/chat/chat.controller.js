@@ -2,6 +2,11 @@ import { HTTP_STATUS } from "../../shared/constants/httpStatus.js";
 import { ApiResponse } from "../../shared/responses/ApiResponse.js";
 import { asyncHandler } from "./../../shared/utils/asyncHandler.js";
 import { chatService } from "./chat.service.js";
+import { getModelCatalog } from "../ai/model-catalog.js";
+
+export const getModels = asyncHandler(async (_req, res) =>
+	ApiResponse.success(res, HTTP_STATUS.OK, "Available models", await getModelCatalog()),
+);
 
 export const createChat = asyncHandler(async (req, res) => {
 	const chat = await chatService.createChat(

@@ -12,6 +12,7 @@ const sessionSchema = new mongoose.Schema({
 		// This stores the token digest, never the raw credential sent in the cookie.
 		type: String,
 		required: true,
+		index: true,
 	},
 
 	userAgent: {

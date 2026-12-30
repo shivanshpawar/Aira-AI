@@ -4,10 +4,8 @@ import { downloadUtil } from "../download.util.js";
 // Cap extracted content so a single PDF cannot consume the entire model context.
 const MAX_CHARACTERS = 50000;
 
-const buildParts = async (attachment) => {
-	const buffer = await downloadUtil.downloadAsBuffer(
-		attachment.url
-	);
+const buildParts = async (attachment, signal) => {
+	const buffer = await downloadUtil.downloadAsBuffer(attachment.url, signal);
 
 	const parser = new PDFParse({
 		data: buffer,
@@ -16,9 +14,7 @@ const buildParts = async (attachment) => {
 	try {
 		const document = await parser.getText();
 
-		const text = document.text
-			?.trim()
-			.slice(0, MAX_CHARACTERS);
+		const text = document.text?.trim().slice(0, MAX_CHARACTERS);
 
 		if (!text) {
 			return [

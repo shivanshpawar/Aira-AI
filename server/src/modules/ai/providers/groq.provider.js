@@ -7,37 +7,33 @@ import { createAIResponse } from "../utils/ai-response.js";
 import { createDoneEvent, createTokenEvent } from "../contracts/ai-stream-event.js";
 import { normalizeAIError } from "../utils/ai-error.js";
 
-// Reuse one configured client instead of creating a network client for every generation.
-const client = new Groq({
-	apiKey: env.GROQ_API_KEY,
-});
+let client;
+const getClient = () => (client ??= new Groq({ apiKey: env.GROQ_API_KEY, maxRetries: 0 }));
 
-const generateResponse = async (
-	conversation,
-	options = {}
-) => {
+const listModels = async (signal) => {
+	const { data } = await getClient().models.list({ signal });
+	return data.filter((model) => model.active !== false).map(({ id }) => id);
+};
 
+const generateResponse = async (conversation, options = {}) => {
 	try {
-
 		// Groq expects a chat-completions payload, so adapt the neutral conversation first.
-		const messages = buildGroqMessages(
-			conversation,
-			options.systemPrompt
+		const messages = buildGroqMessages(conversation, options.systemPrompt);
+
+		const response = await getClient().chat.completions.create(
+			{
+				model: options.model,
+
+				messages,
+
+				temperature: options.temperature,
+
+				max_completion_tokens: options.maxOutputTokens,
+
+				top_p: options.topP,
+			},
+			{ signal: options.signal },
 		);
-
-		const response = await client.chat.completions.create({
-
-			model: options.model,
-
-			messages,
-
-			temperature: options.temperature,
-
-			max_completion_tokens: options.maxOutputTokens,
-
-			top_p: options.topP,
-
-		});
 
 		const content = response.choices[0]?.message?.content?.trim();
 
@@ -47,7 +43,6 @@ const generateResponse = async (
 
 		// Convert Groq's response fields into the result shape used by the message service.
 		return createAIResponse({
-
 			content,
 
 			provider: options.provider,
@@ -57,7 +52,6 @@ const generateResponse = async (
 			finishReason: response.choices[0].finish_reason ?? null,
 
 			usage: {
-
 				prompt: response.usage?.prompt_tokens ?? 0,
 
 				completion: response.usage?.completion_tokens ?? 0,
@@ -65,24 +59,14 @@ const generateResponse = async (
 				total: response.usage?.total_tokens ?? 0,
 			},
 		});
-	}
-	catch (error) {
+	} catch (error) {
 		throw normalizeAIError(error, { provider: options.provider });
 	}
-
 };
 
-const generateStream = async (
-	conversation,
-	options = {}
-) => {
-
+const generateStream = async (conversation, options = {}) => {
 	try {
-
-		const messages = buildGroqMessages(
-			conversation,
-			options.systemPrompt
-		);
+		const messages = buildGroqMessages(conversation, options.systemPrompt);
 
 		const request = {
 			model: options.model,
@@ -91,35 +75,28 @@ const generateStream = async (
 			max_completion_tokens: options.maxOutputTokens,
 			top_p: options.topP,
 			stream: true,
-			stream_options: {
-				include_usage: true,
-			},
 		};
 
-		const stream = await client.chat.completions.create(
+		const stream = await getClient().chat.completions.create(
 			request,
 			options.signal
 				? {
-					signal: options.signal,
-				}
-				: undefined
+						signal: options.signal,
+					}
+				: undefined,
 		);
 
 		// Expose a normalized event stream so callers are independent of Groq chunk details.
 		return (async function* () {
-
 			let finalUsage = null;
 			let finalFinishReason = null;
 			let receivedContent = false;
 
 			try {
-
 				for await (const chunk of stream) {
-
 					const choice = chunk.choices?.[0];
 
-					const content =
-						choice?.delta?.content ?? "";
+					const content = choice?.delta?.content ?? "";
 
 					if (content) {
 						receivedContent ||= Boolean(content.trim());
@@ -127,25 +104,19 @@ const generateStream = async (
 					}
 
 					if (choice?.finish_reason) {
-						finalFinishReason =
-							choice.finish_reason;
+						finalFinishReason = choice.finish_reason;
 					}
 
-					if (chunk.usage) {
+					const usage = chunk.x_groq?.usage ?? chunk.usage;
+					if (usage) {
 						finalUsage = {
-							prompt:
-								chunk.usage.prompt_tokens ?? 0,
-
-							completion:
-								chunk.usage.completion_tokens ?? 0,
-
-							total:
-								chunk.usage.total_tokens ?? 0,
+							prompt: usage.prompt_tokens ?? 0,
+							completion: usage.completion_tokens ?? 0,
+							total: usage.total_tokens ?? 0,
 						};
 					}
 				}
 
-				// Usage is only included in the final chunk when stream_options enables it.
 				if (!receivedContent) {
 					throw new Error("Groq returned an empty response.");
 				}
@@ -154,20 +125,17 @@ const generateStream = async (
 					finishReason: finalFinishReason,
 					usage: finalUsage,
 				});
-
-			}
-			catch (error) {
+			} catch (error) {
 				throw normalizeAIError(error, { provider: options.provider });
 			}
-
 		})();
-	}
-	catch (error) {
+	} catch (error) {
 		throw normalizeAIError(error, { provider: options.provider });
 	}
 };
 
 export const groqProvider = createAIProviderContract({
+	listModels,
 	generateResponse,
 	generateStream,
 });

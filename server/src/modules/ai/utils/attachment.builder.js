@@ -12,7 +12,7 @@ const handlers = {
 	[FILE_TYPES.MARKDOWN]: markdownHandler,
 };
 
-const buildParts = async (message) => {
+const buildParts = async (message, signal) => {
 	const parts = [];
 
 	if (message.content?.trim()) {
@@ -22,6 +22,7 @@ const buildParts = async (message) => {
 	}
 
 	for (const attachment of message.attachments || []) {
+		signal?.throwIfAborted();
 		const handler = handlers[attachment.fileType];
 
 		// Unsupported persisted types are skipped so one bad attachment cannot block the chat.
@@ -29,10 +30,7 @@ const buildParts = async (message) => {
 			continue;
 		}
 
-		const handlerParts =
-			await handler.buildParts(
-				attachment
-			);
+		const handlerParts = await handler.buildParts(attachment, signal);
 
 		parts.push(...handlerParts);
 	}
@@ -40,13 +38,13 @@ const buildParts = async (message) => {
 	return parts;
 };
 
-export const buildGeminiContents = async (conversation) => {
+export const buildGeminiContents = async (conversation, signal) => {
 	const contents = [];
 
 	for (const message of conversation) {
 		contents.push({
 			role: message.role,
-			parts: await buildParts(message),
+			parts: await buildParts(message, signal),
 		});
 	}
 

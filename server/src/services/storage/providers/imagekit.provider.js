@@ -1,6 +1,6 @@
 import path from "path";
 
-import { imagekit } from "../../../config/imagekit.js";
+import { getImageKit } from "../../../config/imagekit.js";
 
 export const imagekitProvider = {
 
@@ -14,7 +14,7 @@ export const imagekitProvider = {
 				.toString(36)
 				.substring(2)}${extension}`;
 
-		const result = await imagekit.upload({
+		const result = await getImageKit().upload({
 
 			file: file.buffer,
 
@@ -52,7 +52,7 @@ export const imagekitProvider = {
 
 	async delete(fileId) {
 
-		await imagekit.deleteFile(fileId);
+		await getImageKit().deleteFile(fileId);
 
 	},
 

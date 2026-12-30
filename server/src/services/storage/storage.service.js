@@ -1,9 +1,7 @@
 import { imagekitProvider } from "./providers/imagekit.provider.js";
-import { localProvider } from "./providers/local.provider.js";
 
 const providers = {
 	IMAGEKIT: imagekitProvider,
-	LOCAL: localProvider,
 };
 
 const getProvider = (provider = "IMAGEKIT") => {

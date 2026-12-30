@@ -19,18 +19,19 @@ export const protect = asyncHandler(async (req, res, next) => {
 
 	const decoded = verifyAccessToken(token);
 
-	// A valid signature is not enough when the account was deleted after the token was issued.
-	const user = await authRepository.findUserById(decoded.sub);
+	// Revoking a session must also stop its outstanding access tokens.
+	const user = decoded.sid && await authRepository.findSessionUser(decoded.sid, decoded.sub);
 
 	if (!user) {
 		throw new ApiError(
 			HTTP_STATUS.UNAUTHORIZED,
-			"User not found."
+			"Session expired. Sign in again."
 		);
 	}
 
 	// Expose only the identity needed by downstream authorization checks.
 	req.auth = {
+		sessionId: decoded.sid,
 		userId: user._id,
 		role: user.role,
 	};

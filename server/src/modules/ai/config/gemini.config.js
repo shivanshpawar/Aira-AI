@@ -1,10 +1,9 @@
-import { AI_MODELS, AI_PROVIDERS, } from "../ai.constants.js";
+import { DEFAULT_GEMINI_MODEL, AI_PROVIDERS } from "../ai.constants.js";
 
 export const GEMINI_CONFIG = {
-
 	provider: AI_PROVIDERS.GEMINI,
 
-	model: AI_MODELS.GEMINI_3_6_FLASH,
+	model: DEFAULT_GEMINI_MODEL,
 
 	temperature: 0.7,
 
@@ -13,5 +12,4 @@ export const GEMINI_CONFIG = {
 	topP: 0.95,
 
 	topK: 40,
-
 };

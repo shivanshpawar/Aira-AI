@@ -22,8 +22,8 @@ const userSchema = new mongoose.Schema({
 		type: String,
 		required: true,
 		trim: true,
-		min: 3,
-		max: 50,
+		minlength: 3,
+		maxlength: 50,
 	},
 
 	email: {
@@ -40,7 +40,7 @@ const userSchema = new mongoose.Schema({
 		required: function () {
 			return this.authProvider === AUTH_PROVIDERS.LOCAL;
 		},
-		min: 8,
+		minlength: 8,
 		select: false,
 	},
 
@@ -76,9 +76,9 @@ const userSchema = new mongoose.Schema({
 	versionKey: false,
 });
 
-userSchema.pre("save", async function (next) {
+userSchema.pre("save", async function () {
 	if (!this.isModified("password")) {
-		return next();
+		return;
 	}
 
 	// Hash only changed local passwords so password hashes are never hashed twice.

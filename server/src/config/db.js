@@ -4,12 +4,9 @@ import { env } from "./env.js";
 export const connectDB = async () => {
 	try {
 		await mongoose.connect(env.MONGODB_URI);
-		console.log("Connected to MongoDB")
-
+		console.log("Connected to MongoDB");
 	} catch (error) {
-		console.log("MongoDB Connection Failed");
-		console.log(error.message);
-		// Do not accept requests that would fail later because their primary data store is unavailable.
-		process.exit(1);
+		// Driver messages can contain the connection string.
+		throw new Error(`MongoDB connection failed (${error.name}). Check MONGODB_URI and database access.`);
 	}
-}
+};

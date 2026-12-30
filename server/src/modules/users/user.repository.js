@@ -13,14 +13,15 @@ const updateProfile = async (userId, updates) => {
 	return User.findByIdAndUpdate(
 		userId,
 		{ $set: updates },
-		{ new: true, runValidators: true },
+		{ returnDocument: "after", runValidators: true },
 	);
 };
 
-const revokeOtherSessions = async (userId, currentSessionTokenHash) => {
-	const query = { user: userId, isRevoked: false };
-	if (currentSessionTokenHash) query.refreshToken = { $ne: currentSessionTokenHash };
-	return Session.updateMany(query, { isRevoked: true });
+const revokeOtherSessions = async (userId, sessionId) => {
+	return Session.updateMany(
+		{ user: userId, isRevoked: false, _id: { $ne: sessionId } },
+		{ isRevoked: true },
+	);
 };
 
 export const userRepository = {

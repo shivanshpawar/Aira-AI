@@ -1,4 +1,4 @@
-import { MESSAGE_ROLES } from "../../shared/constants/message.js";
+import { MESSAGE_ROLES, MESSAGE_STATUS } from "../../shared/constants/message.js";
 import { Message } from "./message.model.js";
 
 const createMessage = async (messageData) => {
@@ -33,11 +33,7 @@ const findLastMessageByChat = async (chatId) => {
 		.lean();
 };
 
-const findPreviousUserMessage = async (
-	chatId,
-	assistantCreatedAt,
-	assistantMessageId,
-) => {
+const findPreviousUserMessage = async (chatId, assistantCreatedAt, assistantMessageId) => {
 	// Regenerate/retry must pair an assistant message with the user message that came before it,
 	// including the rare case where both documents share the same createdAt value.
 	return Message.findOne({
@@ -124,18 +120,24 @@ const countMessagesByChat = async (chatId) => {
 	});
 };
 
-const findLatestMessageByChat = async (chatId) => {
-	return Message.findOne({
-		chat: chatId,
-	})
-		.sort({
-			createdAt: -1,
-			_id: -1,
-		})
-		.lean();
-};
+const failInterrupted = (messageId) =>
+	Message.updateOne(
+		{ _id: messageId, status: MESSAGE_STATUS.GENERATING },
+		{
+			$set: {
+				status: MESSAGE_STATUS.FAILED,
+				"metadata.finishReason": "error",
+				"metadata.error": {
+					code: "AI_INTERRUPTED",
+					message: "The response was interrupted. Please retry.",
+					retryable: true,
+				},
+			},
+		},
+	);
 
 export const messageRepository = {
+	failInterrupted,
 	createMessage,
 	findMessageById,
 	findMessagesByChat,
@@ -147,5 +149,4 @@ export const messageRepository = {
 	deleteMessagesAfter,
 	updateMessageStatus,
 	countMessagesByChat,
-	findLatestMessageByChat,
 };

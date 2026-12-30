@@ -1,5 +1,6 @@
 import { HTTP_STATUS } from "../shared/constants/httpStatus.js";
 import { ApiError } from "../shared/errors/ApiError.js";
+import { AIProviderError } from "../modules/ai/errors/ai-error.js";
 
 export const errorHandler = (err, req, res, next) => {
 	if (res.headersSent) {
@@ -45,7 +46,7 @@ export const errorHandler = (err, req, res, next) => {
 	}
 
 	if (
-		!(err instanceof ApiError) &&
+		!(err instanceof ApiError || err instanceof AIProviderError) &&
 		statusCode >= HTTP_STATUS.INTERNAL_SERVER_ERROR
 	) {
 		// Do not expose database, storage, or provider details for unexpected failures.

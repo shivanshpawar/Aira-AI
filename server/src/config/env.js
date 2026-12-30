@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 import { URL } from "node:url";
 
-dotenv.config();
+if (process.env.NODE_ENV !== "test") dotenv.config({ quiet: true });
 
 export const normalizeClientOrigin = (value) => {
 	if (!value) return value;
@@ -104,15 +104,18 @@ export const validateEnv = () => {
 		"CLIENT_URL",
 		"JWT_ACCESS_SECRET",
 		"JWT_REFRESH_SECRET",
+	];
+
+	const storageKeys = [
 		"IMAGEKIT_PUBLIC_KEY",
 		"IMAGEKIT_PRIVATE_KEY",
 		"IMAGEKIT_URL_ENDPOINT",
 	];
+	if (storageKeys.some((key) => env[key])) required.push(...storageKeys);
 
 	const missing = required.filter((key) => !env[key]);
 
 	if (!env.GEMINI_API_KEY && !env.GROQ_API_KEY) {
-		// The service can operate with either provider, but cannot generate without both missing.
 		missing.push("GEMINI_API_KEY or GROQ_API_KEY");
 	}
 
@@ -123,6 +126,10 @@ export const validateEnv = () => {
 	}
 
 	validateClientOrigin(env.CLIENT_URL);
+
+	if (!parseDuration(env.ACCESS_TOKEN_EXPIRES)) {
+		throw new Error("ACCESS_TOKEN_EXPIRES must use a positive s, m, h, d, or w duration.");
+	}
 
 	if (!env.REFRESH_TOKEN_MAX_AGE) {
 		throw new Error(

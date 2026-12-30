@@ -61,6 +61,7 @@ export class QueryBuilder {
 	sort(defaultSort = {
 		isPinned: -1,
 		lastMessageAt: -1,
+		_id: -1,
 	}) {
 		this.sortOptions = defaultSort;
 		return this;

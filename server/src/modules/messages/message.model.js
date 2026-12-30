@@ -16,6 +16,12 @@ const messageSchema = new mongoose.Schema({
 		default: null,
 	},
 
+	replyTo: {
+		type: mongoose.Schema.Types.ObjectId,
+		ref: "Message",
+		default: null,
+	},
+
 	role: {
 		type: String,
 		enum: Object.values(MESSAGE_ROLES),

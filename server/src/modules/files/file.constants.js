@@ -1,3 +1,5 @@
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
 export const FILE_PROVIDER = {
 	IMAGEKIT: "IMAGEKIT",
 	LOCAL: "LOCAL",

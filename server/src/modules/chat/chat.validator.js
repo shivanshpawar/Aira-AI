@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
 	AI_MODELS,
 	AI_PROVIDERS,
-	DEFAULT_PROVIDER,
 	isSupportedModel,
 } from "../ai/ai.constants.js";
 
@@ -18,9 +17,7 @@ const chatConfigSchema = z
 	.strict()
 	.superRefine((data, context) => {
 		// Individual enums are valid alone, so validate the provider/model combination separately.
-		const provider = data.provider ?? DEFAULT_PROVIDER;
-
-		if (data.model && !isSupportedModel(provider, data.model)) {
+		if (data.provider && data.model && !isSupportedModel(data.provider, data.model)) {
 			context.addIssue({
 				code: "custom",
 				path: ["model"],
@@ -124,7 +121,7 @@ export const updateChatTitleSchema = z.object({
 				.string()
 				.trim()
 				.min(1, "Title is required.")
-				.max(100, "Title cannot exceed 100 characters."),
+				.max(120, "Title cannot exceed 120 characters."),
 		})
 		.strict(),
 	params: chatIdParamsSchema,

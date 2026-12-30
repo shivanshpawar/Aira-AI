@@ -1,10 +1,7 @@
 import { downloadUtil } from "../download.util.js";
 
-const buildParts = async (attachment) => {
-
-	const base64 = await downloadUtil.downloadAsBase64(
-		attachment.url
-	);
+const buildParts = async (attachment, signal) => {
+	const base64 = await downloadUtil.downloadAsBase64(attachment.url, signal);
 
 	return [
 		{
@@ -14,7 +11,6 @@ const buildParts = async (attachment) => {
 			},
 		},
 	];
-
 };
 
 export const imageHandler = {

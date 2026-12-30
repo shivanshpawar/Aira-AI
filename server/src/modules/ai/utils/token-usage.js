@@ -5,9 +5,9 @@ const normalizeTokenCount = (value) => {
 };
 
 const normalizeTokenUsage = (usage = {}) => {
-	const prompt = normalizeTokenCount(usage.prompt);
-	const completion = normalizeTokenCount(usage.completion);
-	const reportedTotal = normalizeTokenCount(usage.total);
+	const prompt = normalizeTokenCount(usage?.prompt);
+	const completion = normalizeTokenCount(usage?.completion);
+	const reportedTotal = normalizeTokenCount(usage?.total);
 
 	// Some providers omit totals, while others include additional tokens in them.
 	return {

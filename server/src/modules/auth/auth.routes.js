@@ -6,6 +6,11 @@ import { registerSchema, loginSchema } from "./auth.validator.js";
 
 const router = Router();
 
+router.use((_req, res, next) => {
+	res.set("Cache-Control", "no-store");
+	next();
+});
+
 router.post("/register", validate(registerSchema), register);
 
 router.post("/login", validate(loginSchema), login);

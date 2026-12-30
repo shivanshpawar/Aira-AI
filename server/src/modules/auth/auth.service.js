@@ -9,41 +9,22 @@ import {
 import { hashToken } from "../../shared/utils/crypto.js";
 import { env } from "../../config/env.js";
 
-const generateTokens = (user) => {
-	// Keep token payloads minimal so signed credentials never contain profile data.
-	const payload = {
-		sub: user._id.toString(),
-		role: user.role,
-	};
+const tokenPayload = (user) => ({ sub: user._id.toString(), role: user.role });
 
-	return {
-		accessToken: generateAccessToken(payload),
-		refreshToken: generateRefreshToken(payload),
-	};
-};
-
-const createSession = async (user, refreshToken, context) => {
-	// Store only a hash so a database leak cannot be used as a refresh credential.
-	const hashedToken = hashToken(refreshToken);
-
-	return authRepository.createSession({
+const createAuthResponse = async (user, context) => {
+	const payload = tokenPayload(user);
+	const refreshToken = generateRefreshToken(payload);
+	const session = await authRepository.createSession({
 		user: user._id,
-		refreshToken: hashedToken,
+		refreshToken: hashToken(refreshToken),
 		userAgent: context.userAgent,
 		ipAddress: context.ipAddress,
 		expiresAt: new Date(Date.now() + env.REFRESH_TOKEN_MAX_AGE),
 	});
-};
-
-const createAuthResponse = async (user, context) => {
-	const { accessToken, refreshToken } = generateTokens(user);
-
-	// Persist the refresh session before sending a token the client can use.
-	await createSession(user, refreshToken, context);
 
 	return {
 		user: user.toJSON(),
-		accessToken,
+		accessToken: generateAccessToken({ ...payload, sid: session._id.toString() }),
 		refreshToken,
 	};
 };
@@ -91,7 +72,7 @@ const validateRefreshSession = async (refreshToken) => {
 
 	const session = await authRepository.findSessionByToken(hashedToken);
 
-	if (!session) {
+	if (!session || session.user.toString() !== decoded.sub) {
 		throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Invalid session");
 	}
 
@@ -112,7 +93,9 @@ const refresh = async (refreshToken) => {
 	const { user, session, refreshTokenHash } =
 		await validateRefreshSession(refreshToken);
 
-	const { accessToken, refreshToken: nextRefreshToken } = generateTokens(user);
+	const payload = tokenPayload(user);
+	const accessToken = generateAccessToken({ ...payload, sid: session._id.toString() });
+	const nextRefreshToken = generateRefreshToken(payload);
 	const nextTokenHash = hashToken(nextRefreshToken);
 	const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_MAX_AGE);
 
@@ -134,18 +117,8 @@ const refresh = async (refreshToken) => {
 };
 
 const logout = async (refreshToken) => {
-	const { session } = await validateRefreshSession(refreshToken);
-
-	await authRepository.revokeSession(session._id);
-
-	return {
-		message: "User logged out successfully",
-	};
+	// Expired and already-revoked cookies should still be cleared by the controller.
+	if (refreshToken) await authRepository.revokeSessionByToken(hashToken(refreshToken));
 };
 
-export const authService = {
-	register,
-	login,
-	refresh,
-	logout,
-};
+export const authService = { register, login, refresh, logout };

@@ -1,13 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { setInterval, clearInterval } from "node:timers";
 import { chatRepository } from "./chat.repository.js";
 import { messageRepository } from "../messages/message.repository.js";
-import {
-	AI_CONTEXT,
-	AI_MODELS,
-	AI_PROVIDERS,
-	DEFAULT_MODEL,
-	DEFAULT_PROVIDER,
-	isSupportedModel,
-} from "../ai/ai.constants.js";
+import { AI_CONTEXT, isSupportedModel } from "../ai/ai.constants.js";
+import { findAvailableProvider, getDefaultModel, requireProvider } from "../ai/model-catalog.js";
 import { ApiError } from "../../shared/errors/ApiError.js";
 import { HTTP_STATUS } from "../../shared/constants/httpStatus.js";
 import { generateChatTitle } from "../../shared/utils/titleGenerator.js";
@@ -15,47 +11,38 @@ import { QueryBuilder } from "../../shared/utils/queryBuilder.js";
 import { normalizeTokenUsage } from "../ai/utils/token-usage.js";
 
 const SUMMARY_INTERVAL = 20000;
-const activeChatMutations = new Set();
 
-const getDefaultModel = (provider) => {
-	return provider === AI_PROVIDERS.GEMINI
-		? AI_MODELS.GEMINI_3_6_FLASH
-		: DEFAULT_MODEL;
-};
+// MongoDB serializes writers across API instances. Renew long generations
+// and let an abandoned operation expire if its process dies.
+const LEASE_MS = 90000;
+const nextExpiry = () => new Date(Date.now() + LEASE_MS);
 
-const withChatMutationLock = async (chatId, work) => {
-	// Serialize mutations per chat so overlapping streams cannot corrupt message order or counters.
-	const key = chatId.toString();
-
-	if (activeChatMutations.has(key)) {
-		throw new ApiError(
-			HTTP_STATUS.CONFLICT,
-			"Another message operation is already in progress for this chat.",
-		);
+const withChatMutationLock = async (chatId, userId, work) => {
+	const operationId = randomUUID();
+	const chat = await chatRepository.acquireOperation(chatId, userId, operationId, nextExpiry());
+	if (!chat) {
+		await verifyChatAccess(chatId, userId);
+		throw new ApiError(HTTP_STATUS.CONFLICT, "Another operation is in progress for this chat.");
 	}
 
-	activeChatMutations.add(key);
+	const timer = setInterval(() => {
+		chatRepository
+			.renewOperation(chatId, operationId, nextExpiry())
+			.catch(() => console.error("Could not renew chat operation."));
+	}, LEASE_MS / 3);
+	timer.unref();
 
 	try {
-		return await work();
+		return await work(await ensureSupportedModel(chat));
 	} finally {
-		activeChatMutations.delete(key);
+		clearInterval(timer);
+		await chatRepository.releaseOperation(chatId, operationId);
 	}
 };
 
 const createChat = async (userId, data) => {
-	const provider = data.provider ?? DEFAULT_PROVIDER;
-	const model =
-		data.model ??
-		getDefaultModel(provider);
-
-	// A provider/model pair is validated here as well as at the HTTP boundary for service safety.
-	if (!isSupportedModel(provider, model)) {
-		throw new ApiError(
-			HTTP_STATUS.BAD_REQUEST,
-			"Model is not supported by the selected provider.",
-		);
-	}
+	const { id: provider, defaultModel } = await requireProvider(data.provider, data.model);
+	const model = data.model ?? defaultModel;
 
 	return chatRepository.create({
 		user: userId,
@@ -65,11 +52,7 @@ const createChat = async (userId, data) => {
 	});
 };
 
-const getChatsWithArchiveStatus = async (
-	userId,
-	query = {},
-	isArchived = false,
-) => {
+const getChatsWithArchiveStatus = async (userId, query = {}, isArchived = false) => {
 	const builder = new QueryBuilder(query)
 		.search()
 		.filter("provider")
@@ -113,23 +96,12 @@ const getChatById = async (chatId, userId) => {
 	return verifyChatAccess(chatId, userId);
 };
 
-const updateChat = async (chatId, userId, updates) => {
-	const chat = await verifyChatAccess(chatId, userId);
-
+const applyUpdates = async (chat, updates) => {
 	const provider = updates.provider ?? chat.provider;
-
-	// Switching providers without a model must not leave the chat with an incompatible old model.
-	const model =
-		updates.model ??
-		(updates.provider && updates.provider !== chat.provider
-			? getDefaultModel(provider)
-			: chat.model);
-
-	if (!isSupportedModel(provider, model)) {
-		throw new ApiError(
-			HTTP_STATUS.BAD_REQUEST,
-			"Model is not supported by the selected provider.",
-		);
+	let model = updates.model;
+	if (updates.provider || model) {
+		const selection = await requireProvider(provider, model);
+		if (!model && provider !== chat.provider) model = selection.defaultModel;
 	}
 
 	// Keep this allow-list to prevent callers from changing ownership or internal counters.
@@ -139,18 +111,15 @@ const updateChat = async (chatId, userId, updates) => {
 			isPinned: updates.isPinned,
 			isArchived: updates.isArchived,
 			provider: updates.provider,
-			model: updates.model ?? (updates.provider ? model : undefined),
+			model,
 		}).filter(([, value]) => value !== undefined),
 	);
 
 	if (!Object.keys(allowedUpdates).length) {
-		throw new ApiError(
-			HTTP_STATUS.BAD_REQUEST,
-			"At least one chat field is required.",
-		);
+		throw new ApiError(HTTP_STATUS.BAD_REQUEST, "At least one chat field is required.");
 	}
 
-	const updatedChat = await chatRepository.updateById(chatId, allowedUpdates);
+	const updatedChat = await chatRepository.updateById(chat._id, allowedUpdates);
 
 	if (!updatedChat) {
 		throw new ApiError(HTTP_STATUS.NOT_FOUND, "Chat not found.");
@@ -159,10 +128,13 @@ const updateChat = async (chatId, userId, updates) => {
 	return updatedChat;
 };
 
-const deleteChat = async (chatId, userId) => {
-	return withChatMutationLock(chatId, async () => {
-		await getChatById(chatId, userId);
+const updateChat = (chatId, userId, updates) =>
+	withChatMutationLock(chatId, userId, async (chat) => {
+		return applyUpdates(chat, updates);
+	});
 
+const deleteChat = async (chatId, userId) => {
+	return withChatMutationLock(chatId, userId, async () => {
 		// Messages have no database cascade, so remove them before deleting their chat.
 		await messageRepository.deleteMessagesByChat(chatId);
 
@@ -171,7 +143,7 @@ const deleteChat = async (chatId, userId) => {
 };
 
 const verifyChatAccess = async (chatId, userId) => {
-	let chat = await chatRepository.findById(chatId);
+	const chat = await chatRepository.findById(chatId);
 
 	if (!chat) {
 		throw new ApiError(HTTP_STATUS.NOT_FOUND, "Chat not found.");
@@ -179,70 +151,51 @@ const verifyChatAccess = async (chatId, userId) => {
 
 	if (chat.user.toString() !== userId.toString()) {
 		// Ownership is checked in the service so every caller gets the same protection.
-		throw new ApiError(
-			HTTP_STATUS.FORBIDDEN,
-			"You don't have access to this chat.",
-		);
+		throw new ApiError(HTTP_STATUS.FORBIDDEN, "You don't have access to this chat.");
 	}
 
+	return ensureSupportedModel(chat);
+};
+
+const ensureSupportedModel = async (chat) => {
 	// Retired model IDs can exist on chats created before a provider catalog changed.
 	// Move them to their provider's current default when their owner next opens or uses the chat.
 	if (!isSupportedModel(chat.provider, chat.model)) {
-		chat = await chatRepository.updateById(chatId, {
-			model: getDefaultModel(chat.provider),
-		});
+		const provider = await findAvailableProvider(chat.provider);
+		const updated = await chatRepository.migrateModel(
+			chat,
+			provider?.defaultModel ?? getDefaultModel(chat.provider),
+		);
+		if (!updated) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Chat not found.");
+		return updated;
 	}
 
 	return chat;
 };
 
-const updateChatActivity = async (chatId, messageId, messageCreatedAt) => {
-	return chatRepository.updateChatActivity(chatId, messageId, messageCreatedAt);
-};
-
-const updateChatTitle = async (chatId, firstMessage) => {
-	const chat = await chatRepository.findById(chatId);
-
-	if (!chat) return;
-
-	if (chat.title !== "New Chat") {
-		return;
-	}
-
-	const title = generateChatTitle(firstMessage);
-
-	await chatRepository.updateById(chatId, { title });
+const updateChatActivity = (chat, message, prompt) => {
+	// The caller already holds the chat lock and has the current title.
+	const title = prompt && chat.title === "New Chat" ? generateChatTitle(prompt) : undefined;
+	return chatRepository.updateChatActivity(chat._id, message._id, message.createdAt, title);
 };
 
 const renameChat = async (chatId, userId, title) => {
 	return updateChat(chatId, userId, { title });
 };
 
-const togglePin = async (chatId, userId) => {
-	const chat = await verifyChatAccess(chatId, userId);
-
-	return updateChat(chatId, userId, {
-		isPinned: !chat.isPinned,
+const toggleFlag = (chatId, userId, field) =>
+	withChatMutationLock(chatId, userId, async (chat) => {
+		return applyUpdates(chat, { [field]: !chat[field] });
 	});
-};
 
-const toggleArchive = async (chatId, userId) => {
-	const chat = await verifyChatAccess(chatId, userId);
-
-	return updateChat(chatId, userId, {
-		isArchived: !chat.isArchived,
-	});
-};
+const togglePin = (chatId, userId) => toggleFlag(chatId, userId, "isPinned");
+const toggleArchive = (chatId, userId) => toggleFlag(chatId, userId, "isArchived");
 
 const incrementTokenUsage = async (chatId, usage) => {
 	if (!usage) return;
 
 	// Provider usage may be incomplete or malformed; normalize before incrementing persisted totals.
 	return chatRepository.incrementTokenUsage(chatId, normalizeTokenUsage(usage));
-};
-
-const updateSummary = async (chatId, summary, tokenUsage) => {
-	return chatRepository.updateSummary(chatId, summary, tokenUsage);
 };
 
 const shouldGenerateSummary = async (chatId) => {
@@ -273,12 +226,10 @@ export const chatService = {
 	deleteChat,
 	verifyChatAccess,
 	updateChatActivity,
-	updateChatTitle,
 	renameChat,
 	togglePin,
 	toggleArchive,
 	incrementTokenUsage,
-	updateSummary,
 	shouldGenerateSummary,
 	withChatMutationLock,
 };

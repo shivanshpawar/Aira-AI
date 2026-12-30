@@ -2,6 +2,8 @@ import { Router } from "express";
 import {
 	createChat,
 	getChats,
+	getChatById,
+	getModels,
 	updateChat,
 	deleteChat,
 	renameChat,
@@ -18,7 +20,6 @@ import {
 } from "./chat.validator.js";
 import { protect } from "./../../middlewares/auth.middleware.js";
 import { validate } from "./../../middlewares/validation.middleware.js";
-import { getChatById } from "./chat.controller.js";
 
 const router = Router();
 
@@ -29,6 +30,8 @@ router.post("/", validate(createChatSchema), createChat);
 router.get("/", validate(chatListSchema), getChats);
 
 router.get("/archived", validate(chatListSchema), getArchivedChats);
+
+router.get("/models", getModels);
 
 router.get("/:chatId", validate(chatIdSchema), getChatById);
 

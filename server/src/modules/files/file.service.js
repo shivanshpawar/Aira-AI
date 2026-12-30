@@ -1,4 +1,5 @@
 import { storageService } from "../../services/storage/storage.service.js";
+import { uploadsEnabled } from "../../config/imagekit.js";
 import { fileRepository } from "./file.repository.js";
 import { FILE_PROVIDER, FILE_STATUS, FILE_TYPES } from "./file.constants.js";
 import { HTTP_STATUS } from "../../shared/constants/httpStatus.js";
@@ -131,6 +132,10 @@ const assertFileContentMatchesMimeType = (file, mimeType) => {
 };
 
 const uploadFile = async (userId, file) => {
+	if (!uploadsEnabled) {
+		throw new ApiError(HTTP_STATUS.SERVICE_UNAVAILABLE, "File uploads are disabled on this server.");
+	}
+
 	if (!file) {
 		throw new ApiError(HTTP_STATUS.BAD_REQUEST, "File is required.");
 	}
@@ -161,33 +166,27 @@ const uploadFile = async (userId, file) => {
 		FILE_PROVIDER.IMAGEKIT,
 	);
 
-	const savedFile = await fileRepository.createFile({
-		user: userId,
-
-		originalName: uploaded.originalName,
-
-		fileName: uploaded.fileName,
-
-		mimeType: uploaded.mimeType,
-
-		extension: getFileExtension(uploaded.fileName),
-
-		fileType: getFileType(uploaded.mimeType),
-
-		size: uploaded.size,
-
-		provider: uploaded.provider,
-
-		providerFileId: uploaded.providerFileId,
-
-		url: uploaded.url,
-
-		thumbnailUrl: uploaded.thumbnailUrl,
-
-		status: FILE_STATUS.READY,
-	});
-
-	return savedFile;
+	try {
+		return await fileRepository.createFile({
+			user: userId,
+			originalName: uploaded.originalName,
+			fileName: uploaded.fileName,
+			mimeType: uploaded.mimeType,
+			extension: getFileExtension(uploaded.fileName),
+			fileType: getFileType(uploaded.mimeType),
+			size: uploaded.size,
+			provider: uploaded.provider,
+			providerFileId: uploaded.providerFileId,
+			url: uploaded.url,
+			thumbnailUrl: uploaded.thumbnailUrl,
+			status: FILE_STATUS.READY,
+		});
+	} catch (error) {
+		// The upload succeeded but no database record can reference it.
+		await storageService.remove(uploaded.providerFileId, uploaded.provider)
+			.catch(() => console.error("Could not clean up an unrecorded upload."));
+		throw error;
+	}
 };
 
 const getFileById = async (fileId) => {
