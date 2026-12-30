@@ -1,198 +1,255 @@
-# Aira AI | Multi-LLM Conversational Platform
+# Aira AI
 
-A full-stack conversational AI web application supporting multiple LLM providers, real-time SSE response streaming, context-window summarization, and multimodal file attachments.
-
+A full-stack conversational AI application built with the MERN stack. I built Aira so I could switch between Gemini and Groq without starting a new conversation. It streams responses in real time, keeps chat history, and summarizes long conversations to manage context.
 
 ## Features
 
-- **Multi-Provider AI Engine:** Switch seamlessly between **Groq** (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`) and **Google Gemini** (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemini-2.5-flash`).
-- **Real-Time Streaming:** Server-Sent Events (SSE) for token-by-token streaming, message editing, response regeneration, and stream retries.
-- **Smart Context Management:** Automatic token tracking and background conversation summarization when chats exceed context thresholds.
-- **Multimodal Attachments:** Upload and analyze images, PDFs, Markdown, and plain text files via **ImageKit** or local storage.
-- **Chat Workspace:** Persistent chat history, auto-generated titles, archived chats, Markdown/GFM rendering, and syntax-highlighted code blocks.
-- **Authentication & Security:** JWT access/refresh token rotation with HTTP-only cookies, Helmet, CORS, Zod validation, and rate limiting.
+- **Multiple AI providers:** Switch between Gemini and Groq within the same chat. The selected provider and model are saved with the conversation.
+- **Real-time responses:** Stream replies as they arrive, stop generation, retry the latest failed or cancelled response, or regenerate the latest completed reply.
+- **Conversation history:** Create, rename, search, pin, archive and delete chats. Each chat keeps an in-memory draft for the current tab, including text entered while a reply is streaming.
+- **Context management:** Keep recent messages within a provider-specific text budget and use a saved conversation summary when available.
+- **File attachments:** Send images, PDFs, Markdown and text files to Gemini when uploads are configured.
+- **Chat interface:** Responsive workspace, Markdown and table rendering, syntax-highlighted code with copy controls, and account settings.
+
+> Editing a user message replaces the conversation after that message. It does not create a separate conversation branch.
 
 ## Tech Stack
 
+| Layer | Technologies |
+| --- | --- |
+| Frontend | ![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB) ![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat-square&logo=vite&logoColor=white) ![Redux Toolkit](https://img.shields.io/badge/Redux%20Toolkit-764ABC?style=flat-square&logo=redux&logoColor=white) ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white) |
+| Backend | ![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![Express](https://img.shields.io/badge/Express-343434?style=flat-square&logo=express&logoColor=white) ![Zod](https://img.shields.io/badge/Zod-3E67B1?style=flat-square&logo=zod&logoColor=white) |
+| Database | ![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=flat-square&logo=mongodb&logoColor=white) ![Mongoose](https://img.shields.io/badge/Mongoose-880000?style=flat-square&logo=mongoose&logoColor=white) |
+| AI & storage | ![Google Gemini](https://img.shields.io/badge/Gemini-3B82F6?style=flat-square&logo=googlegemini&logoColor=white) ![Groq](https://img.shields.io/badge/Groq-F55036?style=flat-square) ![ImageKit](https://img.shields.io/badge/ImageKit-1769FF?style=flat-square) |
+| Language & tooling | ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black) ![ESLint](https://img.shields.io/badge/ESLint-4B32C3?style=flat-square&logo=eslint&logoColor=white) ![npm](https://img.shields.io/badge/npm-CB3837?style=flat-square&logo=npm&logoColor=white) |
 
-- **Frontend:** React 19, Vite, Redux Toolkit (RTK Query), React Router v7, Tailwind CSS v4, `react-markdown`, `lucide-react`
-- **Backend:** Node.js, Express 5, MongoDB (Mongoose), Zod, Multer, `pdf-parse`
-- **AI & Storage:** `@google/genai`, `groq-sdk`, ImageKit
+React 19, React Router 7, Tailwind CSS 4 and RTK Query power the client. The API uses Express 5, Mongoose, JWT, bcrypt, Multer and Zod. AI integrations use `@google/genai` and `groq-sdk`; PDF text extraction uses `pdf-parse`.
 
+## Architecture
 
-## Folder Structure
+Aira runs as two separate applications: a React client and a modular Express API. MongoDB stores application data, and the API is the only layer that calls AI providers or accesses storage credentials.
 
-The tree shows the main folders and entry/config files. Git ignore files, local `.env` files, dependencies, and generated build output are left out.
+```mermaid
+flowchart TD
+    UI["React client<br/>RTK Query + Fetch"]
+    API["Express API · /api/v1<br/>Auth · Validation · Rate limiting"]
+    AUTH["Auth and account modules"]
+    CHAT["Chat and message services"]
+    CONTEXT["Context window + summary"]
+    PROVIDER["AI service · Provider factory"]
+    GEMINI["Gemini"]
+    GROQ["Groq"]
+    FILES["File module"]
+    DB[("MongoDB")]
+    STORAGE["ImageKit"]
+
+    UI -->|"REST · multipart · chat prompts"| API
+    API -->|"JSON · SSE"| UI
+    API --> AUTH
+    API --> CHAT
+    API --> FILES
+    AUTH --> DB
+    CHAT <-->|"Chats · messages · usage"| DB
+    FILES -->|"Metadata"| DB
+    FILES -->|"Uploaded content"| STORAGE
+    CHAT --> CONTEXT
+    CONTEXT --> PROVIDER
+    PROVIDER --> GEMINI
+    PROVIDER --> GROQ
+    FILES -.->|"Owned attachment references"| CHAT
+    STORAGE -.->|"File contents for Gemini request"| PROVIDER
+```
+
+### Response streaming
+
+I used Server-Sent Events (SSE) because the response flows from the server to the browser after a prompt is submitted. The client uses `fetch()` instead of a native `EventSource` connection so it can send a POST body and an access token.
+
+1. The [message service](server/src/modules/messages/message.service.js) verifies chat access and attachment ownership, saves the user prompt, and creates an assistant message with a generating status.
+2. The [AI service](server/src/modules/ai/ai.service.js) selects the provider through a shared factory and normalizes generation events.
+3. The [message controller](server/src/modules/messages/message.controller.js) sends SSE frames of type `chunk`, `done` or `error`. Heartbeats keep the connection active while the model is responding.
+4. The [stream client](client/src/services/streaming/chatStream.js) parses incoming frames. [useChatStream](client/src/features/messages/hooks/useChatStream.js) updates the visible reply and refetches the persisted history when the request ends.
+
+Stopping a stream aborts the request. The partial response is saved with a cancelled status; failed or cancelled responses are excluded from future model context. A stream that ends without a `done` event is treated as incomplete.
+
+### Providers and conversation context
+
+The [model catalog](server/src/modules/ai/model-catalog.js) compares the app’s model allow-list with the provider’s available models, caches discovery for 60 seconds, and hides providers that reject their credentials. New chats prefer Groq when it is available. If a model is retired, the server can migrate an older chat to its provider's current default.
+
+| Provider | Models configured in this repository | Attachments |
+| --- | --- | --- |
+| Groq | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | No |
+| Gemini | `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemini-2.5-flash` | Yes, with ImageKit configured |
+
+Model availability depends on your API key. See [AI constants](server/src/modules/ai/ai.constants.js) for the supported IDs and default models.
+
+The [context builder](server/src/modules/ai/utils/context-window.js) estimates text tokens, selects recent completed messages, and reserves space for a saved summary. Provider-reported usage is recorded separately. The [summary service](server/src/modules/ai/services/summary.service.js) runs in the background after cumulative usage reaches the configured threshold, and later refreshes the summary as usage grows. Editing or deleting a message invalidates the old summary.
+
+### Persistence and message consistency
+
+| Model | Stores |
+| --- | --- |
+| [User](server/src/modules/users/user.model.js) | Account, password hash and profile |
+| [Session](server/src/modules/auth/session.model.js) | Hashed refresh token and session expiry |
+| [Chat](server/src/modules/chat/chat.model.js) | Owner, title, selected model, message statistics, token usage and summary |
+| [Message](server/src/modules/messages/message.model.js) | Prompt or reply, status, attachments, provider/model and usage |
+| [File](server/src/modules/files/file.model.js) | Owner, file metadata and ImageKit reference |
+
+A chat-level operation lock stored in MongoDB prevents competing sends, edits and retries from changing the same conversation at once. The lock uses an expiring lease so an abandoned operation can be recovered. Summary writes check the source history version so an older background task cannot restore a summary invalidated by an edit.
+
+### Authentication and uploads
+
+- Short-lived access tokens are held in client memory; refresh tokens are stored in HTTP-only cookies and rotated against server-side sessions.
+- Passwords are hashed with bcrypt. Revoked sessions also invalidate subsequent protected requests.
+- Chat and file ownership checks run on the server. Zod validates request bodies, and Helmet, restricted CORS and rate limiting are applied at the API layer.
+- Uploaded file metadata is kept in MongoDB, while ImageKit stores the file contents. The server validates file types and known file signatures before upload.
+- Each upload accepts one file up to **10 MiB**, and a Gemini message can reference up to **10 unique attachments**. PDFs are processed as extracted text, not OCR.
+
+## Project Structure
 
 ```text
 aira-ai/
 ├── client/
-│   ├── public/
+│   ├── public/                 # Logo and favicon
 │   ├── src/
-│   │   ├── app/
-│   │   ├── constants/
-│   │   ├── features/
-│   │   │   ├── auth/
-│   │   │   │   └── pages/
-│   │   │   ├── chats/
-│   │   │   │   ├── components/
-│   │   │   │   └── pages/
-│   │   │   ├── files/
-│   │   │   ├── health/
-│   │   │   └── messages/
-│   │   │       ├── components/
-│   │   │       └── hooks/
-│   │   ├── layouts/
-│   │   ├── pages/
-│   │   ├── routes/
+│   │   ├── app/                 # Routing
+│   │   ├── components/          # Shared UI
+│   │   ├── features/            # Auth, chats, messages, files, health
+│   │   ├── layouts/             # Auth and chat workspace
+│   │   ├── routes/              # Route and session guards
 │   │   ├── services/
-│   │   │   ├── api/
-│   │   │   └── streaming/
-│   │   ├── store/
-│   │   ├── utils/
-│   │   ├── App.jsx
-│   │   ├── main.jsx
-│   │   └── index.css
-│   ├── .env.example
-│   ├── package.json
-│   └── vite.config.js
-├── server/
-│   ├── src/
-│   │   ├── config/
-│   │   ├── middlewares/
-│   │   ├── modules/
-│   │   │   ├── ai/
-│   │   │   │   ├── adapters/
-│   │   │   │   ├── config/
-│   │   │   │   ├── contracts/
-│   │   │   │   ├── errors/
-│   │   │   │   ├── providers/
-│   │   │   │   ├── services/
-│   │   │   │   └── utils/
-│   │   │   │       └── handlers/
-│   │   │   ├── auth/
-│   │   │   ├── chat/
-│   │   │   ├── files/
-│   │   │   ├── health/
-│   │   │   ├── messages/
-│   │   │   └── users/
-│   │   ├── routes/
-│   │   ├── services/
-│   │   │   └── storage/
-│   │   │       └── providers/
-│   │   ├── shared/
-│   │   │   ├── constants/
-│   │   │   ├── errors/
-│   │   │   ├── responses/
-│   │   │   └── utils/
-│   │   ├── app.js
-│   │   └── server.js
+│   │   │   ├── api/             # RTK Query and token refresh
+│   │   │   └── streaming/       # SSE request and frame parsing
+│   │   └── store/               # Redux store
+│   ├── test/
 │   ├── .env.example
 │   └── package.json
+├── server/
+│   ├── src/
+│   │   ├── config/              # Environment, MongoDB, ImageKit
+│   │   ├── middlewares/
+│   │   ├── modules/
+│   │   │   ├── ai/              # Providers, adapters, context and summaries
+│   │   │   ├── auth/
+│   │   │   ├── chat/
+│   │   │   ├── messages/
+│   │   │   ├── files/
+│   │   │   ├── users/
+│   │   │   └── health/
+│   │   ├── routes/
+│   │   ├── services/storage/
+│   │   ├── shared/
+│   │   ├── app.js
+│   │   └── server.js
+│   ├── test/
+│   ├── .env.example
+│   └── package.json
+├── LICENSE
 └── README.md
 ```
 
-The client groups code by feature. The server keeps API features in `modules/`, with shared configuration, middleware, storage, and helpers alongside them. The two apps have separate dependencies and environment files.
+## Getting Started
 
-## System Architecture
+### Prerequisites
 
-```mermaid
-flowchart LR
-    user([User]) --> browser[Browser]
-    browser --> client[React client<br/>Vite and Redux Toolkit]
-    client -->|REST requests and file uploads| api[Express API<br/>/api/v1]
-    api -->|JSON responses and SSE chunks| client
-    api -->|Read and write app data| db[(MongoDB)]
-    api -->|Upload and retrieve attachments| storage[ImageKit]
-    api -->|Generation request| providers{Gemini or Groq}
-    providers -->|Generated response| api
-```
+- Node.js 24 and npm
+- MongoDB (local instance or a hosted database)
+- A Gemini or Groq API key
+- ImageKit credentials only if you want to enable file uploads and profile avatars
 
-The client sends API requests to the server. The server reads and writes app data in MongoDB, stores uploaded files in ImageKit, and passes chat prompts to the selected AI provider. Streaming replies are sent back to the client over SSE.
-
-## clone the repo
+### 1. Clone the repository
 
 ```bash
 git clone https://github.com/ShivanshPawar/aira-ai.git
 cd aira-ai
 ```
 
-From the repository root, open two terminals. In the first, set up and start the server:
+### 2. Start the server
 
 ```bash
 cd server
-npm install
+npm ci
 cp .env.example .env
 ```
 
-Add your MongoDB, JWT, ImageKit, and at least one AI provider key to `server/.env`, then run:
+On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp` if preferred.
+
+Edit `server/.env` using [server/.env.example](server/.env.example) as the template. Set your database URI, at least one AI key, and separate JWT secrets. Generate a random secret twice using this command:
+
+```bash
+node -p "require('node:crypto').randomBytes(32).toString('hex')"
+```
 
 ```bash
 npm run dev
 ```
 
-In the second terminal, set up and start the client:
+### 3. Start the client
+
+Open another terminal from the repository root.
 
 ```bash
 cd client
-npm install
-cp .env.example .env
+npm ci
 npm run dev
 ```
 
-The client uses `http://localhost:5000/api/v1` by default. Set `CLIENT_URL` in `server/.env` to the client URL shown by Vite (usually `http://localhost:5173`).
+Open [http://localhost:5173](http://localhost:5173). The API is available at [http://localhost:5000/api/v1/health](http://localhost:5000/api/v1/health).
+
+Vite proxies local API calls. If Vite chooses another port, update `CLIENT_URL` to the exact browser origin and restart the server.
 
 ### Environment variables
-Use `server/.env.example` for API settings and `client/.env.example` for `VITE_API_BASE_URL`.
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `MONGODB_URI` | Yes | MongoDB connection URI. |
-| `CLIENT_URL` | Yes | Single browser origin allowed by CORS. |
-| `JWT_ACCESS_SECRET` | Yes | Signs access tokens. |
-| `JWT_REFRESH_SECRET` | Yes | Signs refresh tokens. |
-| `IMAGEKIT_PUBLIC_KEY` | Yes | ImageKit public key. |
-| `IMAGEKIT_PRIVATE_KEY` | Yes | ImageKit private key. |
-| `IMAGEKIT_URL_ENDPOINT` | Yes | ImageKit URL endpoint. |
-| `GEMINI_API_KEY` | One of the provider keys | Enables Gemini requests. |
-| `GROQ_API_KEY` | One of the provider keys | Enables Groq requests. |
-| `NODE_ENV` | No | Defaults to development. |
-| `PORT` | No | API port; defaults to `5000`. |
-| `ACCESS_TOKEN_EXPIRES` | No | Defaults to `15m`. |
-| `REFRESH_TOKEN_EXPIRES` | No | Defaults to `7d`; positive integer with `s`, `m`, `h`, `d`, or `w` suffix. |
-| `VITE_API_BASE_URL` | Client | Defaults in the client example to `http://localhost:5000/api/v1`. |
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI` | Database connection; example uses `mongodb://127.0.0.1:27017/aira`. |
+| `CLIENT_URL` | Allowed frontend origin; local default example: `http://localhost:5173`. |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Two distinct signing secrets. |
+| `GEMINI_API_KEY`, `GROQ_API_KEY` | At least one required; set both to switch providers. |
+| `IMAGEKIT_PUBLIC_KEY`, `IMAGEKIT_PRIVATE_KEY`, `IMAGEKIT_URL_ENDPOINT` | Set all three for uploads, or leave all blank for text-only chat. |
+| `NODE_ENV`, `PORT` | Default to `development` and `5000`. |
+| `ACCESS_TOKEN_EXPIRES`, `REFRESH_TOKEN_EXPIRES` | Default to `15m` and `7d`. |
 
-ImageKit configuration is required at API startup. At least one AI key is required, but selecting a provider whose key is not configured will fail when that provider is used.
+The optional client variable `VITE_API_BASE_URL` is documented in [client/.env.example](client/.env.example). Do not put provider keys or JWT secrets in the client environment.
 
+### Deployment
 
-## API overview
+For a production build, run `npm run build` in `client/` and serve the resulting `dist/` directory with SPA routing. Run `npm start` in `server/` with `NODE_ENV=production`. Set `CLIENT_URL` to the deployed frontend's origin, and rebuild the client with the HTTPS API URL. If cross-site cookies are blocked, proxy `/api/v1` through the frontend host and rebuild with `VITE_API_BASE_URL=/api/v1`.
 
-All endpoints are under `/api/v1`. Protected routes require `Authorization: Bearer <accessToken>` unless noted.
+## API Reference
 
-| Area | Routes | Notes |
-| --- | --- | --- |
-| Health | `GET /health` | Public liveness response. |
-| Authentication | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` | Refresh/logout use the HTTP-only refresh cookie. |
-| Account | `GET /users/me`, `PATCH /users/me`, `PATCH /users/me/password` | Current-user profile and password workflows. |
-| Chats | `POST /chats`, `GET /chats`, `GET /chats/archived`, `GET /chats/:chatId`, `PATCH /chats/:chatId`, `DELETE /chats/:chatId` | Owned chat lifecycle, filtering, and pagination. |
-| Messages | `POST /messages`, `POST /messages/stream`, `GET /messages/:chatId`, `PUT /messages/:messageId`, `DELETE /messages/:messageId` | Send, stream, retrieve, edit/resend, and delete. |
-| Message actions | `POST /messages/:messageId/retry/stream`, `POST /messages/:messageId/regenerate` | Restricted to eligible latest assistant responses. |
-| Files | `POST /files/upload` | One authenticated multipart file per request; max 10 MiB. |
+All routes are relative to `/api/v1`. Protected routes require a bearer access token. Refresh and logout use the HTTP-only refresh cookie.
 
-JSON responses use a `{ success, message, data }` success envelope. Validation and other JSON errors use `{ success: false, message, errors }`. Streaming message endpoints return SSE frames (`chunk`, `done`, or `error`) instead of the JSON envelope.
+| Area | Method and route |
+| --- | --- |
+| [Health](server/src/modules/health/health.routes.js) | `GET /health` |
+| [Auth](server/src/modules/auth/auth.routes.js) | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` |
+| [Account](server/src/modules/users/user.routes.js) | `GET /users/me`, `PATCH /users/me`, `PATCH /users/me/password` |
+| [Chats](server/src/modules/chat/chat.routes.js) | `GET /chats`, `POST /chats`, `GET /chats/archived`, `GET /chats/models` |
+| Chat management | `GET`, `PATCH`, `DELETE /chats/:chatId`; `PATCH /chats/:chatId/rename`, `PATCH /chats/:chatId/pin`, `PATCH /chats/:chatId/archive` |
+| [Messages](server/src/modules/messages/message.routes.js) | `GET /messages/:chatId`, `POST /messages`, `POST /messages/stream`, `PUT` or `DELETE /messages/:messageId` |
+| Reply actions | `POST /messages/:messageId/retry/stream`, `POST /messages/:messageId/regenerate` |
+| [Files](server/src/modules/files/file.routes.js) | `POST /files/upload` (multipart field: `file`) |
 
+Ordinary API responses use a JSON envelope. A streaming request returns a JSON error if it is rejected before the stream opens; after acceptance, it uses SSE.
 
-## Provider and attachment support
+## Testing
 
-| Provider | Supported models | Default model |
-| --- | --- | --- |
-| Gemini | `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemini-2.5-flash` | `gemini-3.6-flash` |
-| Groq | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | `openai/gpt-oss-20b` |
+Run the following from the repository root:
 
-Models are validated against the provider. A message can reference up to 10 unique attachments; each upload is limited to 10 MiB and must be uploaded separately. Image/PDF/text-like attachments are supported in Gemini chats only; Groq attachment requests are rejected.
+```bash
+npm --prefix server run lint
+npm --prefix server test
+npm --prefix client run lint
+npm --prefix client test
+npm --prefix client run build
+```
 
----
+The tests cover model discovery, session rotation, chat mutation locks, attachment validation, incomplete streams and mobile workspace behaviour. To include the HTTP integration test, set `TEST_MONGOD` to the path of a local `mongod` executable. The test starts a temporary database and uses mocked provider responses rather than calling live AI APIs.
 
 ## Author
 
-> **Shivansh Pawar** [🔗](https://www.linkedin.com/in/shivansh-pawar-853355322/)
+Shivansh Pawar
+
+## License
+
+[MIT](LICENSE) © 2026 [Shivansh Pawar](https://www.linkedin.com/in/shivansh-pawar-853355322/).
