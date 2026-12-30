@@ -35,8 +35,7 @@ body,
 }
 
 body {
-    min-width: 320px;
-    min-height: 100vh;
+    min-height: 100dvh;
     background: var(--color-canvas);
     color: #f4f0e8;
 }
@@ -185,17 +184,179 @@ select option:hover {
     overflow-x: hidden !important;
 }
 
-.sidebar-compact {
-    width: 286px;
+:where(a, button, select):focus-visible {
+    outline: 2px solid var(--color-lime);
+    outline-offset: -2px;
 }
 
-@media (min-width: 1024px) {
-    .sidebar-compact {
+html:has(.workspace),
+body:has(.workspace),
+#root:has(.workspace) {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+}
+
+.workspace {
+    container: workspace / size;
+    --drawer-open: 0;
+    --sidebar-ease: cubic-bezier(0.22, 0.8, 0.28, 1);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+.workspace[data-drawer="open"] {
+    --drawer-open: 1;
+}
+
+.error-notices {
+    top: calc(var(--viewport-offset, 0px) + env(safe-area-inset-top, 0px) + 12px);
+}
+
+.error-notice {
+    max-height: 35dvh;
+    overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .error-notice,
+    .delete-dialog[open] {
+        animation: notice-in 160ms ease-out;
+    }
+}
+
+@keyframes notice-in {
+    from { opacity: 0; transform: translateY(-8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.chat-sidebar {
+    width: min(90vw, 286px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+.sidebar-panel {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+
+@media (min-width: 64rem) {
+    .chat-sidebar {
         width: 64px;
+        transition: width 260ms var(--sidebar-ease);
     }
 
-    .sidebar-expanded {
+    .chat-sidebar[data-expanded="true"] {
         width: 286px;
+    }
+
+    /* Keep the two layouts at their final widths so text never reflows mid-slide. */
+    .sidebar-panel {
+        width: 285px;
+        transition: opacity 140ms ease 80ms, transform 260ms var(--sidebar-ease);
+    }
+
+    .sidebar-rail {
+        width: 63px;
+    }
+
+    .sidebar-panel[aria-hidden="true"] {
+        opacity: 0;
+        pointer-events: none;
+        transform: translateX(-8px);
+        transition-delay: 0ms;
+    }
+}
+
+.composer {
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+}
+
+.workspace[data-keyboard="open"] .composer {
+    padding-block: 6px;
+}
+
+.workspace[data-keyboard="open"] .composer footer {
+    display: none;
+}
+
+@media (max-width: 63.999rem) {
+    .chat-sidebar {
+        padding-top: env(safe-area-inset-top);
+        padding-left: env(safe-area-inset-left);
+        transform: translate3d(calc((var(--drawer-progress, var(--drawer-open)) - 1) * 100%), 0, 0);
+        transition: transform 270ms var(--sidebar-ease);
+    }
+
+    .drawer-backdrop {
+        opacity: var(--drawer-progress, var(--drawer-open));
+        transition: opacity 230ms ease;
+    }
+
+    .workspace[data-drawer="closed"] .drawer-backdrop {
+        pointer-events: none;
+    }
+
+    .workspace[style*="--drawer-progress"] :is(.chat-sidebar, .drawer-backdrop) {
+        transition: none;
+    }
+
+    :is(input, textarea, .auth-input):not([type="file"]) {
+        font-size: 16px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .workspace :is(.sidebar-panel, .chat-sidebar, .drawer-backdrop) {
+        transition: none;
+    }
+}
+
+@media (min-width: 40rem) and (hover: hover) and (pointer: fine) {
+    article:not(:hover, :focus-within) .message-actions {
+        opacity: 0;
+    }
+}
+
+/* Leave room for the message field when the on-screen keyboard is open. */
+@container workspace (max-height: 320px) {
+    .workspace-header {
+        height: 46px;
+        min-height: 46px;
+    }
+}
+
+@container workspace (max-height: 480px) {
+    .sidebar-panel {
+        overflow-y: auto;
+    }
+
+    .chat-sidebar nav {
+        flex: 1 0 auto;
+    }
+
+    .composer {
+        padding-block: 4px max(4px, env(safe-area-inset-bottom));
+    }
+
+    .composer textarea {
+        max-height: 68px;
+    }
+}
+
+@container workspace (max-height: 320px) {
+    .composer textarea {
+        height: 48px;
+    }
+
+    .composer footer {
+        display: none;
+    }
+
+    .composer ul, .composer p {
+        max-height: 14cqh;
     }
 }
 
@@ -297,10 +458,6 @@ select option:hover {
 
 .message-markdown tr:nth-child(even) td {
     background: rgb(255 255 255 / 2%);
-}
-
-button:disabled {
-    cursor: not-allowed;
 }
 
 ::selection {

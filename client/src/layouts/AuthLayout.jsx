@@ -2,8 +2,8 @@ import { Link, Outlet } from 'react-router-dom'
 import { ROUTES } from '../constants/routes.js'
 
 const AuthLayout = () => (
-  <main className="min-h-screen bg-[#111310] lg:grid lg:grid-cols-[minmax(340px,0.9fr)_1.1fr]">
-    <section className="relative hidden min-h-screen overflow-hidden border-r border-white/10 lg:block">
+  <main className="min-h-dvh bg-[#111310] lg:grid lg:grid-cols-[minmax(340px,0.9fr)_1.1fr]">
+    <section className="relative hidden min-h-dvh overflow-hidden border-r border-white/10 lg:block">
       <img
         alt="A quiet night sky over a mountain ridge"
         className="absolute inset-0 h-full w-full object-cover opacity-65"
@@ -20,7 +20,7 @@ const AuthLayout = () => (
         </h1>
       </div>
     </section>
-    <section className="flex min-h-screen flex-col px-6 py-7 sm:px-10 lg:px-16">
+    <section className="flex min-h-dvh flex-col px-6 py-7 sm:px-10 lg:px-16">
       <header className="flex items-center justify-between lg:justify-end">
         <Link className="flex items-center gap-2 text-sm font-extrabold tracking-[0.16em] lg:hidden" to={ROUTES.login}>
           <img alt="Aira AI" className="size-8 object-contain" src="/logo.png" />AIRA

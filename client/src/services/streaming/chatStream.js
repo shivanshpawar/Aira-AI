@@ -1,18 +1,19 @@
 import { parseSseFrame } from '../../utils/parseSseFrame.js'
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1').replace(/\/$/, '')
+import { apiBaseUrl } from '../api/baseQueryWithReauth.js'
 
-const createRequest = (path, body, accessToken, signal) => fetch(`${apiBaseUrl}${path}`, {
-  method: 'POST',
-  credentials: 'include',
-  headers: {
-    accept: 'text/event-stream',
-    authorization: `Bearer ${accessToken}`,
-    'content-type': 'application/json',
-  },
-  body: body ? JSON.stringify(body) : undefined,
-  signal,
-})
+const createRequest = (path, body, accessToken, signal) =>
+  fetch(`${apiBaseUrl}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      accept: 'text/event-stream',
+      authorization: `Bearer ${accessToken}`,
+      'content-type': 'application/json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+  })
 
 const getResponseError = async (response) => {
   let body
@@ -26,10 +27,20 @@ const getResponseError = async (response) => {
     return 'Another message action is running in this conversation. Wait for it to finish and try again.'
   }
 
-  return body?.message || body?.data?.message || `The response could not be started (${response.status}).`
+  return (
+    body?.errors?.[0]?.message || body?.message || `The response could not be started (${response.status}).`
+  )
 }
 
-const consumeMessageStream = async ({ path, body, accessToken, signal, refreshAccessToken, onChunk }) => {
+const consumeMessageStream = async ({
+  path,
+  body,
+  accessToken,
+  signal,
+  refreshAccessToken,
+  onChunk,
+  onAccepted,
+}) => {
   let response = await createRequest(path, body, accessToken, signal)
 
   if (response.status === 401 && refreshAccessToken) {
@@ -39,7 +50,10 @@ const consumeMessageStream = async ({ path, body, accessToken, signal, refreshAc
   }
 
   if (!response.ok) throw new Error(await getResponseError(response))
-  if (!response.body) throw new Error('The response stream is unavailable. Please try again.')
+  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    throw new Error('The response stream is unavailable. Please try again.')
+  }
+  onAccepted?.()
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -52,7 +66,8 @@ const consumeMessageStream = async ({ path, body, accessToken, signal, refreshAc
 
     if (event.type === 'chunk') onChunk(event.content || '')
     if (event.type === 'done') completed = true
-    if (event.type === 'error') throw new Error(event.message || 'The assistant could not complete this response.')
+    if (event.type === 'error')
+      throw new Error(event.message || 'The assistant could not complete this response.')
   }
 
   while (true) {
@@ -75,13 +90,15 @@ const consumeMessageStream = async ({ path, body, accessToken, signal, refreshAc
   if (!completed) throw new Error('The response ended before it was complete. Try again.')
 }
 
-export const streamChatMessage = ({ chatId, content, attachments = [], ...options }) => consumeMessageStream({
-  ...options,
-  path: '/messages/stream',
-  body: { chatId, content, attachments },
-})
+export const streamChatMessage = ({ chatId, content, attachments = [], ...options }) =>
+  consumeMessageStream({
+    ...options,
+    path: '/messages/stream',
+    body: { chatId, content, attachments },
+  })
 
-export const retryChatMessage = ({ messageId, ...options }) => consumeMessageStream({
-  ...options,
-  path: `/messages/${messageId}/retry/stream`,
-})
+export const retryChatMessage = ({ messageId, ...options }) =>
+  consumeMessageStream({
+    ...options,
+    path: `/messages/${messageId}/retry/stream`,
+  })

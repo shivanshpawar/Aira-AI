@@ -5,6 +5,7 @@ const authSlice = createSlice({
   initialState: {
     accessToken: null,
     status: 'restoring',
+    generation: 0,
   },
   reducers: {
     setAccessToken(state, action) {
@@ -12,6 +13,7 @@ const authSlice = createSlice({
       state.status = 'authenticated'
     },
     setSignedOut(state) {
+      state.generation += 1
       state.accessToken = null
       state.status = 'signedOut'
     },

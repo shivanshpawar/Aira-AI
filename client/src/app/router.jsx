@@ -23,9 +23,9 @@ const AppRouter = () => (
       <Route element={<ProtectedRoute />}>
         <Route element={<ChatLayout />}>
           <Route path={ROUTES.chats} element={<ChatWorkspacePage />} />
-          <Route path={`${ROUTES.chats}/archived`} element={<ArchivedChatsPage />} />
+          <Route path={ROUTES.archive} element={<ArchivedChatsPage />} />
           <Route path={`${ROUTES.chats}/:chatId`} element={<ChatWorkspacePage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path={ROUTES.settings} element={<SettingsPage />} />
           <Route path={ROUTES.profile} element={<ProfilePage />} />
         </Route>
       </Route>

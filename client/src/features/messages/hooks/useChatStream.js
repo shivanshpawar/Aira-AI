@@ -1,97 +1,86 @@
 import { useEffect, useRef, useState } from 'react'
+import { nanoid } from '@reduxjs/toolkit'
 import { useDispatch, useSelector } from 'react-redux'
+import { settleDraft, submitDraft } from '../../chats/chatUiSlice.js'
 import { apiSlice } from '../../../services/api/apiSlice.js'
+import { getErrorMessage } from '../../../services/api/apiError.js'
+import { refreshAccessToken } from '../../../services/api/baseQueryWithReauth.js'
 import { retryChatMessage, streamChatMessage } from '../../../services/streaming/chatStream.js'
-import { authApi } from '../../auth/authApi.js'
-import { startStream, startRetryStream, appendStreamChunk, clearStream } from '../streamSlice.js'
 import { messagesApi } from '../messagesApi.js'
 
+// The workspace is keyed by chat ID. Only the mounted conversation owns its
+// request controller and transient response. Saved messages live in RTK Query.
 export const useChatStream = (chatId) => {
   const dispatch = useDispatch()
-  const accessToken = useSelector((state) => state.auth.accessToken)
-  const stream = useSelector((state) => state.messageStream)
+  const session = useSelector((state) => state.auth)
   const controllerRef = useRef(null)
+  const [stream, setStream] = useState(null)
   const [error, setError] = useState('')
-  const isStreaming = stream.status === 'streaming' && stream.chatId === chatId
 
-  useEffect(() => {
-    setError('')
-    return () => controllerRef.current?.abort()
-  }, [chatId])
+  useEffect(
+    () => () => {
+      controllerRef.current?.abort()
+      controllerRef.current = null
+    },
+    [],
+  )
 
-  const runStream = (startAction, send) => {
-    if (!chatId || !accessToken || controllerRef.current) return false
-
-    setError('')
+  const run = async ({ content = '', attachments = [], messageId }) => {
+    if (!chatId || !session.accessToken || controllerRef.current) return
     const controller = new AbortController()
     controllerRef.current = controller
-    dispatch(startAction)
+    const requestId = nanoid()
+    if (!messageId) dispatch(submitDraft({ chatId, requestId }))
+    setError('')
+    setStream({ prompt: content, attachments, text: '' })
 
-    const reconcile = async () => {
-      dispatch(apiSlice.util.invalidateTags([
-        { type: 'Messages', id: chatId },
+    try {
+      const send = messageId ? retryChatMessage : streamChatMessage
+      await send({
+        chatId,
+        messageId,
+        content,
+        attachments: attachments.map(({ _id }) => _id),
+        accessToken: session.accessToken,
+        signal: controller.signal,
+        refreshAccessToken: () => dispatch(refreshAccessToken(session)),
+        onAccepted: () => {
+          if (!messageId) dispatch(settleDraft({ chatId, requestId, accepted: true }))
+        },
+        onChunk: (chunk) => setStream((current) => ({ ...current, text: current.text + chunk })),
+      })
+    } catch (requestError) {
+      if (!messageId) dispatch(settleDraft({ chatId, requestId, accepted: false }))
+      if (!controller.signal.aborted) {
+        setError(getErrorMessage(requestError, 'The response could not be completed. Please try again.'))
+      }
+    } finally {
+      const mounted = controllerRef.current === controller
+      const tags = [
         { type: 'Chat', id: chatId },
         { type: 'ChatList', id: 'ACTIVE' },
-      ]))
-
-      try {
-        await dispatch(messagesApi.endpoints.getMessages.initiate(chatId, { forceRefetch: true })).unwrap()
-      } catch {
-        // The query exposes reconciliation failures in its own state.
-      }
-    }
-
-    const run = async () => {
-      try {
-        await send({
-          accessToken,
-          signal: controller.signal,
-          refreshAccessToken: async () => {
-            const session = await dispatch(authApi.endpoints.refreshSession.initiate()).unwrap()
-            return session.accessToken
-          },
-          onChunk: (chunk) => dispatch(appendStreamChunk({ chatId, content: chunk })),
-        })
-      } catch (requestError) {
-        if (!controller.signal.aborted) {
-          setError(requestError.message || 'The response could not be completed. Please try again.')
-        }
-      } finally {
+      ]
+      if (!mounted) tags.push({ type: 'Messages', id: chatId })
+      dispatch(apiSlice.util.invalidateTags(tags))
+      if (mounted) {
+        await dispatch(
+          messagesApi.endpoints.getMessages.initiate(chatId, {
+            subscribe: false,
+            forceRefetch: true,
+          }),
+        )
         controllerRef.current = null
-        await reconcile()
-        dispatch(clearStream({ chatId }))
+        setStream(null)
       }
     }
-
-    run()
-    return true
   }
 
-  const start = (content, attachments = []) => runStream(
-    startStream({ chatId, content, attachments }),
-    (options) => streamChatMessage({
-      ...options,
-      chatId,
-      content,
-      attachments: attachments.map(({ _id }) => _id),
-    }),
-  )
-
-  const retry = (messageId) => runStream(
-    startRetryStream({ chatId }),
-    (options) => retryChatMessage({ ...options, messageId }),
-  )
-
-  const stop = () => controllerRef.current?.abort()
-
   return {
-    start,
-    retry,
-    stop,
-    isStreaming,
-    streamingPrompt: isStreaming ? stream.prompt : '',
-    streamingAttachments: isStreaming ? stream.attachments : [],
-    streamingText: isStreaming ? stream.content : '',
+    start: (content, attachments) => run({ content, attachments }),
+    retry: (messageId) => run({ messageId }),
+    stop: () => controllerRef.current?.abort(),
+    stream,
     error,
+    clearError: () => setError(''),
   }
 }

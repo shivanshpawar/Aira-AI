@@ -1,153 +1,388 @@
-import { useEffect, useRef, useState } from 'react'
-import { Archive, Menu, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
+import ErrorNotice from '../components/ErrorNotice.jsx'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  Archive,
+  Menu,
+  MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Settings2,
+  X,
+} from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useSelector } from 'react-redux'
-import { useGetChatsQuery, useCreateChatMutation } from '../features/chats/chatsApi.js'
+import { useCreateChatMutation, useGetModelsQuery } from '../features/chats/chatsApi.js'
 import { useGetCurrentUserQuery } from '../features/auth/authApi.js'
-import ChatListItem from '../features/chats/components/ChatListItem.jsx'
+import ChatList from '../features/chats/components/ChatList.jsx'
+import { selectDefaults } from '../features/chats/modelSelection.js'
 import { getErrorMessage } from '../services/api/apiError.js'
 import { ROUTES } from '../constants/routes.js'
 
+const desktopQuery = '(min-width: 64rem)'
+
 const ChatLayout = () => {
-  const [search, setSearch] = useState('')
-  const [searchTerm, setSearchTerm] = useState('')
-  const [page, setPage] = useState(1)
-  const [sidebarExpanded, setSidebarExpanded] = useState(false)
-  const [mobileChatViewportHeight, setMobileChatViewportHeight] = useState(null)
-  const searchInputRef = useRef(null)
-  const { provider, model } = useSelector((state) => state.chatUi)
-  const { data: user } = useGetCurrentUserQuery()
-  const { chatId } = useParams()
-  const { data, isLoading, error } = useGetChatsQuery({ page, limit: 30, search: searchTerm || undefined })
-  const [createChat, createState] = useCreateChatMutation()
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [desktop, setDesktop] = useState(() => window.matchMedia(desktopQuery).matches)
+  const [expanded, setExpanded] = useState(false)
+  const [drawer, setDrawer] = useState(false)
   const [actionError, setActionError] = useState('')
-  const touchStartRef = useRef(null)
+  const container = useRef(null)
+  const openButton = useRef(null)
+  const closeButton = useRef(null)
+  const sidebar = useRef(null)
+  const searchRef = useRef(null)
+  const touchStart = useRef(null)
   const navigate = useNavigate()
   const location = useLocation()
-  const chats = data?.items || []
-  const sidebarCollapsed = !sidebarExpanded && !sidebarOpen
-  const isChatWorkspace = location.pathname === ROUTES.chats || /^\/chats\/(?!archived$)[^/]+$/.test(location.pathname)
+  const { chatId } = useParams()
+  const { data: user } = useGetCurrentUserQuery()
+  const {
+    data: catalog,
+    error,
+    refetch,
+    isFetching: loadingModels,
+  } = useGetModelsQuery(undefined, { refetchOnMountOrArgChange: 60 })
+  const selection = useSelector((state) => state.chatUi.selection)
+  const defaults = selectDefaults(catalog, selection)
+  const [createChat, { isLoading: creating }] = useCreateChatMutation()
 
-  useEffect(() => {
-    if (!isChatWorkspace) {
-      setMobileChatViewportHeight(null)
-      return
-    }
-
-    const mobileViewport = window.matchMedia('(max-width: 1023px)')
+  useLayoutEffect(() => {
+    const media = window.matchMedia(desktopQuery)
     const viewport = window.visualViewport
-    const updateViewportHeight = () => {
-      setMobileChatViewportHeight(mobileViewport.matches
-        ? `${Math.round(viewport?.height || window.innerHeight)}px`
-        : null)
+    const root = container.current
+    let frame
+    let settled
+    let fullHeight = viewport?.height || window.innerHeight
+    let width = window.innerWidth
+
+    const resize = () => {
+      setDesktop(media.matches)
+      if (media.matches) {
+        setDrawer(false)
+        touchStart.current = null
+        root.style.removeProperty('--drawer-progress')
+      }
+
+      const height = Math.round(viewport?.height || window.innerHeight)
+      if (width !== window.innerWidth) {
+        width = window.innerWidth
+        fullHeight = height
+      }
+      const editing = document.activeElement?.matches('input, textarea')
+      fullHeight = Math.max(fullHeight, height)
+
+      // Android can resize the layout itself. iOS can instead pan a smaller
+      // visual viewport. Apply exactly one height and ignore stale scroll offsets.
+      const keyboard =
+        editing &&
+        fullHeight - height > 100 &&
+        (!media.matches || window.matchMedia('(pointer: coarse)').matches)
+      const maxOffset = Math.max(0, window.innerHeight - height)
+      const top = keyboard ? Math.min(maxOffset, Math.max(0, Math.round(viewport?.offsetTop || 0))) : 0
+      root.dataset.keyboard = keyboard ? 'open' : 'closed'
+      const useViewport = viewport && (!media.matches || keyboard)
+      root.style.height = useViewport ? `${height}px` : ''
+      root.style.top = useViewport ? `${top}px` : ''
+      document.documentElement.style.setProperty('--viewport-offset', `${top}px`)
     }
-
-    updateViewportHeight()
-    mobileViewport.addEventListener('change', updateViewportHeight)
-    viewport?.addEventListener('resize', updateViewportHeight)
-    window.addEventListener('resize', updateViewportHeight)
-
+    const schedule = () => {
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(resize)
+    }
+    const settle = () => {
+      schedule()
+      window.clearTimeout(settled)
+      settled = window.setTimeout(() => {
+        resize()
+        // Safari can report the old keyboard height for one last viewport event.
+        if (!document.activeElement?.matches('input, textarea')) {
+          root.style.height = ''
+          root.style.top = ''
+        }
+      }, 350)
+    }
+    resize()
+    media.addEventListener('change', resize)
+    viewport?.addEventListener('resize', schedule)
+    viewport?.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('pageshow', settle)
+    document.addEventListener('focusin', settle)
+    document.addEventListener('focusout', settle)
     return () => {
-      mobileViewport.removeEventListener('change', updateViewportHeight)
-      viewport?.removeEventListener('resize', updateViewportHeight)
-      window.removeEventListener('resize', updateViewportHeight)
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(settled)
+      media.removeEventListener('change', resize)
+      viewport?.removeEventListener('resize', schedule)
+      viewport?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('pageshow', settle)
+      document.removeEventListener('focusin', settle)
+      document.removeEventListener('focusout', settle)
+      document.documentElement.style.removeProperty('--viewport-offset')
     }
-  }, [isChatWorkspace])
+  }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setPage(1)
-      setSearchTerm(search.trim())
-    }, 250)
-    return () => window.clearTimeout(timer)
-  }, [search])
+    setDrawer(false)
+    setActionError('')
+  }, [location.key])
+
+  useEffect(() => {
+    if (!drawer) return
+    closeButton.current?.focus({ preventScroll: true })
+    const trigger = openButton.current
+    return () => trigger?.focus({ preventScroll: true })
+  }, [drawer])
 
   const startChat = async () => {
+    if (!defaults || creating) return
     setActionError('')
     try {
-      const chat = await createChat({ provider, model }).unwrap()
+      const chat = await createChat(defaults).unwrap()
       navigate(`${ROUTES.chats}/${chat._id}`)
-      setSidebarOpen(false)
     } catch (requestError) {
       setActionError(getErrorMessage(requestError, 'Could not create a conversation.'))
     }
   }
 
-  const trackDrawerSwipe = (event) => {
+  const startSwipe = (event) => {
     const touch = event.touches[0]
-    // An opening swipe must start at the screen edge so ordinary timeline swipes
-    // never unexpectedly open navigation.
-    if (!touch || event.touches.length !== 1 || (!sidebarOpen && touch.clientX > 36)) {
-      touchStartRef.current = null
-      return
-    }
-    touchStartRef.current = { x: touch.clientX, y: touch.clientY }
+    touchStart.current =
+      !desktop && event.touches.length === 1 && (drawer || touch.clientX < 32)
+        ? { x: touch.clientX, y: touch.clientY }
+        : null
   }
 
-  const handleDrawerSwipe = (event) => {
-    const start = touchStartRef.current
+  const moveSwipe = (event) => {
+    const start = touchStart.current
+    if (!start || event.touches.length !== 1) return
+    const { clientX, clientY } = event.touches[0]
+    const dx = clientX - start.x
+    const dy = clientY - start.y
+    if (!start.width) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+      if (Math.abs(dx) <= Math.abs(dy) * 1.5) {
+        touchStart.current = null
+        return
+      }
+      start.width = sidebar.current.offsetWidth
+    }
+    if (!start.width) return
+    const progress = Math.min(1, Math.max(0, (drawer ? 1 : 0) + dx / start.width))
+    container.current.style.setProperty('--drawer-progress', String(progress))
+  }
+
+  const cancelSwipe = () => {
+    touchStart.current = null
+    container.current.style.removeProperty('--drawer-progress')
+  }
+
+  const endSwipe = (event) => {
+    const start = touchStart.current
     const touch = event.changedTouches[0]
-    touchStartRef.current = null
+    cancelSwipe()
     if (!start || !touch) return
+    const dx = touch.clientX - start.x
+    if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(touch.clientY - start.y) * 1.5) setDrawer(dx > 0)
+  }
 
-    const horizontalDistance = touch.clientX - start.x
-    const verticalDistance = touch.clientY - start.y
-    const isHorizontalGesture = Math.abs(horizontalDistance) >= 52 && Math.abs(horizontalDistance) > Math.abs(verticalDistance) * 1.5
-    if (!isHorizontalGesture) return
-
-    if (!sidebarOpen && horizontalDistance > 0) setSidebarOpen(true)
-    if (sidebarOpen && horizontalDistance < 0) setSidebarOpen(false)
+  const modelError = error
+    ? getErrorMessage(error, 'Could not load models.')
+    : catalog && !catalog.providers.length
+      ? 'No chat models are available. Check the provider keys on the server.'
+      : ''
+  const renderSidebar = (compact) => {
+    const active = desktop ? compact !== expanded : drawer
+    return (
+      <div
+        className={`sidebar-panel flex min-h-0 flex-col ${compact ? 'sidebar-rail' : 'sidebar-full'}`}
+        inert={!active}
+        aria-hidden={!active}
+        id={compact ? undefined : 'sidebar-panel'}
+      >
+        <div
+          className={`workspace-header flex h-18 min-h-18 shrink-0 items-center border-b border-white/10 ${compact ? 'justify-center gap-0 px-1' : 'justify-between px-5'}`}
+        >
+          {compact ? (
+            <div className="group relative grid size-9 place-items-center">
+              <Link
+                aria-label="Aira AI home"
+                className="grid size-9 place-items-center transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
+                to={ROUTES.chats}
+              >
+                <img alt="" aria-hidden="true" className="size-6 object-contain" src="/logo.png" />
+              </Link>
+              <button
+                aria-label="Expand sidebar"
+                aria-expanded={false}
+                aria-controls="sidebar-panel"
+                className="pointer-events-none absolute inset-0 m-auto grid size-8 place-items-center text-[#92958c] opacity-0 transition-colors group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto hover:bg-white/5 hover:text-[#f4f0e8] focus-visible:pointer-events-auto focus-visible:bg-white/5 focus-visible:opacity-100 focus-visible:text-[#f4f0e8]"
+                onClick={() => setExpanded(true)}
+                title="Expand sidebar"
+                type="button"
+              >
+                <PanelLeftOpen size={17} />
+              </button>
+            </div>
+          ) : (
+            <>
+              <Link
+                aria-label="Aira AI home"
+                className="text-sm font-extrabold tracking-[0.16em]"
+                to={ROUTES.chats}
+              >
+                AIRA AI
+              </Link>
+              <button
+                aria-label="Collapse sidebar"
+                aria-expanded={true}
+                aria-controls="sidebar-panel"
+                className="hidden size-8 shrink-0 place-items-center text-[#92958c] hover:bg-white/5 hover:text-[#f4f0e8] lg:grid"
+                onClick={() => setExpanded(false)}
+                title="Collapse sidebar"
+                type="button"
+              >
+                <PanelLeftClose size={17} />
+              </button>
+            </>
+          )}
+          {!compact && (
+            <button
+              aria-label="Close navigation"
+              ref={closeButton}
+              className="text-[#92958c] lg:hidden"
+              onClick={() => setDrawer(false)}
+            >
+              <X size={18} />
+            </button>
+          )}
+        </div>
+        <div className={`shrink-0 ${compact ? 'p-2' : 'p-4'}`}>
+          <button
+            aria-label="New conversation"
+            className={`flex h-11 items-center border border-white/15 text-left text-xs font-semibold hover:border-[#d8f36a]/70 hover:text-[#d8f36a] disabled:opacity-50 ${compact ? 'mx-auto size-11 justify-center p-0' : 'w-full justify-between px-3'}`}
+            disabled={creating || !defaults}
+            onClick={startChat}
+            title={compact ? 'New conversation' : undefined}
+          >
+            <span className={`flex items-center gap-2 ${compact ? 'lg:justify-center' : ''}`}>
+              <MessageSquarePlus size={16} />
+              <span className={compact ? 'lg:sr-only' : ''}>New conversation</span>
+            </span>
+          </button>
+        </div>
+        {compact ? (
+          <button
+            aria-label="Search conversations"
+            className="mx-auto mb-auto grid size-9 shrink-0 place-items-center text-[#777a72] hover:bg-white/5 hover:text-[#f4f0e8]"
+            onClick={() => {
+              setExpanded(true)
+              window.requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }))
+            }}
+            title="Search conversations"
+            type="button"
+          >
+            <Search size={15} />
+          </button>
+        ) : (
+          <ChatList active={active} onNavigate={() => setDrawer(false)} searchRef={searchRef} />
+        )}
+        <div className={`shrink-0 border-t border-white/10 ${compact ? 'p-2' : 'p-4'}`}>
+          <Link
+            aria-label="Archive"
+            className={`flex h-9 items-center gap-2 text-xs text-[#92958c] hover:text-[#f4f0e8] ${compact ? 'justify-center px-0' : 'px-2'}`}
+            onClick={() => setDrawer(false)}
+            title={compact ? 'Archive' : undefined}
+            to={ROUTES.archive}
+          >
+            <Archive size={15} />
+            <span className={compact ? 'lg:sr-only' : ''}>Archive</span>
+          </Link>
+          <Link
+            aria-label="Preferences"
+            className={`flex h-9 items-center gap-2 text-xs text-[#92958c] hover:text-[#f4f0e8] ${compact ? 'justify-center px-0' : 'px-2'}`}
+            onClick={() => setDrawer(false)}
+            state={{ chatId }}
+            title={compact ? 'Preferences' : undefined}
+            to={ROUTES.settings}
+          >
+            <Settings2 size={15} />
+            <span className={compact ? 'lg:sr-only' : ''}>Preferences</span>
+          </Link>
+        </div>
+      </div>
+    )
   }
 
   return (
-    <div className={`flex h-dvh min-h-0 w-full overflow-hidden bg-[#111310] ${isChatWorkspace ? 'max-lg:fixed max-lg:inset-x-0 max-lg:top-0' : ''}`} onTouchEnd={handleDrawerSwipe} onTouchStart={trackDrawerSwipe} style={isChatWorkspace && mobileChatViewportHeight ? { height: mobileChatViewportHeight } : undefined}>
-      {sidebarOpen && <button aria-label="Close navigation" className="fixed inset-0 z-20 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed inset-y-0 left-0 z-30 flex w-71.5 shrink-0 flex-col overflow-hidden border-r border-white/10 bg-[#191b17] transition-transform lg:relative lg:inset-auto lg:z-auto lg:h-full lg:translate-x-0 lg:transition-[width] lg:duration-200 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} ${sidebarCollapsed ? 'sidebar-compact' : 'sidebar-expanded'}`}>
-        <div className={`flex h-18 min-h-18 shrink-0 items-center border-b border-white/10 ${sidebarCollapsed ? 'justify-center gap-0 px-1' : 'justify-between px-5'}`}>
-          {sidebarCollapsed ? <div className="group relative grid size-9 place-items-center">
-            <Link aria-label="Aira AI home" className="grid size-9 place-items-center transition-opacity group-hover:opacity-0 group-focus-within:opacity-0" to={ROUTES.chats}><img alt="" aria-hidden="true" className="size-6 object-contain" src="/logo.png" /></Link>
-            <button aria-label="Expand sidebar" className="pointer-events-none absolute inset-0 m-auto grid size-8 place-items-center text-[#92958c] opacity-0 transition-colors group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-white/5 hover:text-[#f4f0e8] focus-visible:pointer-events-auto focus-visible:bg-white/5 focus-visible:opacity-100 focus-visible:text-[#f4f0e8]" onClick={() => setSidebarExpanded(true)} title="Expand sidebar" type="button"><PanelLeftOpen size={17} /></button>
-          </div> : <>
-            <Link aria-label="Aira AI home" className="text-sm font-extrabold tracking-[0.16em]" to={ROUTES.chats}>AIRA AI</Link>
-            <button aria-label="Collapse sidebar" className="hidden size-8 shrink-0 place-items-center text-[#92958c] hover:bg-white/5 hover:text-[#f4f0e8] lg:grid" onClick={() => setSidebarExpanded(false)} title="Collapse sidebar" type="button"><PanelLeftClose size={17} /></button>
-          </>}
-          <button aria-label="Close navigation" className="text-[#92958c] lg:hidden" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
-        </div>
-        <div className={`shrink-0 ${sidebarCollapsed ? 'p-2' : 'p-4'}`}>
-          <button aria-label="New conversation" className={`flex h-11 items-center border border-white/15 text-left text-xs font-semibold hover:border-[#d8f36a]/70 hover:text-[#d8f36a] disabled:opacity-50 ${sidebarCollapsed ? 'mx-auto size-11 justify-center p-0' : 'w-full justify-between px-3'}`} disabled={createState.isLoading} onClick={startChat} title={sidebarCollapsed ? 'New conversation' : undefined}>
-            <span className={`flex items-center gap-2 ${sidebarCollapsed ? 'lg:justify-center' : ''}`}><MessageSquarePlus size={16} /><span className={sidebarCollapsed ? 'lg:sr-only' : ''}>New conversation</span></span>
-          </button>
-          {actionError && !sidebarCollapsed && <p className="mt-3 text-xs leading-5 text-[#f07865]">{actionError}</p>}
-        </div>
-        {!sidebarCollapsed && <div className="flex items-center justify-between px-5 pb-2 pt-3 font-mono text-[10px] uppercase tracking-[0.16em] text-[#777a72]"><span>Recent</span><span>{chats.length.toString().padStart(2, '0')}</span></div>}
-        {sidebarCollapsed ? <button aria-label="Search conversations" className="mx-auto mb-2 grid size-9 shrink-0 place-items-center text-[#777a72] hover:bg-white/5 hover:text-[#f4f0e8]" onClick={() => {
-          setSidebarExpanded(true)
-          window.requestAnimationFrame(() => searchInputRef.current?.focus())
-        }} title="Search conversations" type="button"><Search size={15} /></button> : <label className="mx-4 mb-2 flex h-9 shrink-0 items-center gap-2 border-b border-white/10 px-1 text-[#777a72] focus-within:border-[#d8f36a]">
-          <Search size={14} /><span className="sr-only">Search conversations</span><input className="min-w-0 flex-1 bg-transparent text-xs text-[#f4f0e8] outline-none placeholder:text-[#777a72]" onChange={(event) => setSearch(event.target.value)} placeholder="Search conversations" ref={searchInputRef} value={search} />
-        </label>}
-        <nav aria-label="Recent conversations" className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          {!sidebarCollapsed && isLoading && <p className="px-3 py-4 text-xs text-[#92958c]">Loading conversations...</p>}
-          {!sidebarCollapsed && error && <p className="px-3 py-4 text-xs leading-5 text-[#f07865]">{getErrorMessage(error, 'Could not load conversations.')}</p>}
-          {!sidebarCollapsed && !isLoading && !error && chats.length === 0 && <p className="px-3 py-4 text-xs leading-5 text-[#777a72]">Your conversations will appear here.</p>}
-          {!sidebarCollapsed && chats.map((chat) => <ChatListItem key={chat._id} chat={chat} onNavigate={() => setSidebarOpen(false)} />)}
-          {!sidebarCollapsed && data?.pagination?.hasPreviousPage && <button aria-label="Previous chat page" className="w-full py-2 text-xs text-[#92958c] hover:text-[#f4f0e8]" onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous page</button>}
-          {!sidebarCollapsed && data?.pagination?.hasNextPage && <button aria-label="Next chat page" className="w-full py-2 text-xs text-[#92958c] hover:text-[#f4f0e8]" onClick={() => setPage((current) => current + 1)}>Next page</button>}
-        </nav>
-        <div className={`shrink-0 border-t border-white/10 ${sidebarCollapsed ? 'p-2' : 'p-4'}`}>
-          <Link aria-label="Archive" className={`flex h-9 items-center gap-2 text-xs text-[#92958c] hover:text-[#f4f0e8] ${sidebarCollapsed ? 'justify-center px-0' : 'px-2'}`} onClick={() => setSidebarOpen(false)} title={sidebarCollapsed ? 'Archive' : undefined} to={`${ROUTES.chats}/archived`}><Archive size={15} /><span className={sidebarCollapsed ? 'lg:sr-only' : ''}>Archive</span></Link>
-          <Link aria-label="Preferences" className={`flex h-9 items-center gap-2 text-xs text-[#92958c] hover:text-[#f4f0e8] ${sidebarCollapsed ? 'justify-center px-0' : 'px-2'}`} onClick={() => setSidebarOpen(false)} state={{ chatId }} title={sidebarCollapsed ? 'Preferences' : undefined} to="/settings"><Settings2 size={15} /><span className={sidebarCollapsed ? 'lg:sr-only' : ''}>Preferences</span></Link>
-        </div>
+    <div
+      className="workspace fixed inset-x-0 top-0 flex h-dvh min-h-0 overflow-hidden bg-[#111310]"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented) setDrawer(false)
+      }}
+      onTouchCancel={cancelSwipe}
+      onTouchMove={moveSwipe}
+      data-drawer={drawer ? 'open' : 'closed'}
+      onTouchEnd={endSwipe}
+      onTouchStart={startSwipe}
+      ref={container}
+    >
+      <ErrorNotice message={actionError} onDismiss={() => setActionError('')} onRetry={startChat} />
+      <div
+        aria-hidden="true"
+        className="drawer-backdrop absolute inset-0 z-20 bg-black/60 lg:hidden"
+        onClick={() => setDrawer(false)}
+      />
+      <aside
+        aria-label="Conversations"
+        className="chat-sidebar absolute inset-y-0 left-0 z-30 grid shrink-0 overflow-hidden border-r border-white/10 bg-[#191b17] lg:relative"
+        data-expanded={expanded}
+        id="sidebar"
+        inert={!desktop && !drawer}
+        ref={sidebar}
+      >
+        {desktop && renderSidebar(true)}
+        {renderSidebar(false)}
       </aside>
-      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-18 min-h-18 shrink-0 items-center justify-between border-b border-white/10 px-5 sm:px-8">
-          <button aria-label="Open navigation" className="text-[#92958c] hover:text-[#f4f0e8] lg:hidden" onClick={() => setSidebarOpen(true)} type="button"><Menu size={20} /></button>
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" inert={drawer}>
+        <header className="workspace-header flex h-18 min-h-18 shrink-0 items-center justify-between border-b border-white/10 px-5 sm:px-8">
+          <button
+            aria-controls="sidebar"
+            aria-expanded={drawer}
+            aria-label="Open navigation"
+            ref={openButton}
+            className="text-[#92958c] hover:text-[#f4f0e8] lg:hidden"
+            onClick={() => setDrawer(true)}
+            type="button"
+          >
+            <Menu size={20} />
+          </button>
           <div className="ml-auto flex items-center gap-3">
-            <Link aria-label="Open profile" className="grid size-8 place-items-center overflow-hidden rounded-full border border-white/15 bg-[#191b17] text-center text-xs font-semibold leading-none text-[#d8f36a] hover:border-[#d8f36a]" to={ROUTES.profile}>{user?.avatar?.url ? <img alt="" aria-hidden="true" className="size-full object-cover object-center" src={user.avatar.url} /> : user?.name?.slice(0, 1).toUpperCase()}</Link>
+            <Link
+              aria-label="Open profile"
+              className="grid size-8 place-items-center overflow-hidden rounded-full border border-white/15 bg-[#191b17] text-center text-xs font-semibold leading-none text-[#d8f36a] hover:border-[#d8f36a]"
+              to={ROUTES.profile}
+            >
+              {user?.avatar?.url ? (
+                <img
+                  alt=""
+                  aria-hidden="true"
+                  className="size-full object-cover object-center"
+                  src={user.avatar.url}
+                />
+              ) : (
+                user?.name?.slice(0, 1).toUpperCase()
+              )}
+            </Link>
           </div>
         </header>
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden"><Outlet /></main>
+        {modelError && !loadingModels && (
+          <ErrorNotice message={modelError} onRetry={refetch} retryLabel="Reload models" />
+        )}
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Outlet context={{ catalog, defaults, startChat, creating }} />
+        </main>
       </div>
     </div>
   )

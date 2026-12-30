@@ -1,5 +1,11 @@
 import { apiSlice } from '../../services/api/apiSlice.js'
 
+const conversationTags = (_, __, { chatId }) => [
+  { type: 'Messages', id: chatId },
+  { type: 'Chat', id: chatId },
+  { type: 'ChatList', id: 'ACTIVE' },
+]
+
 export const messagesApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
     getMessages: builder.query({
@@ -12,11 +18,7 @@ export const messagesApi = apiSlice.injectEndpoints({
         method: 'POST',
         body: { chatId, content, attachments },
       }),
-      invalidatesTags: (_, __, { chatId }) => [
-        { type: 'Messages', id: chatId },
-        { type: 'Chat', id: chatId },
-        { type: 'ChatList', id: 'ACTIVE' },
-      ],
+      invalidatesTags: conversationTags,
     }),
     editMessage: builder.mutation({
       query: ({ messageId, content, attachments = [] }) => ({
@@ -24,29 +26,15 @@ export const messagesApi = apiSlice.injectEndpoints({
         method: 'PUT',
         body: { content, attachments },
       }),
-      invalidatesTags: (_, __, { chatId }) => [
-        { type: 'Messages', id: chatId },
-        { type: 'Chat', id: chatId },
-        { type: 'ChatList', id: 'ACTIVE' },
-      ],
+      invalidatesTags: conversationTags,
     }),
     regenerateMessage: builder.mutation({
       query: ({ messageId }) => ({ url: `/messages/${messageId}/regenerate`, method: 'POST' }),
-      invalidatesTags: (_, __, { messageId, chatId }) => [
-        { type: 'Messages', id: chatId },
-        { type: 'Chat', id: chatId },
-        { type: 'ChatList', id: 'ACTIVE' },
-        { type: 'Message', id: messageId },
-      ],
+      invalidatesTags: conversationTags,
     }),
     deleteMessage: builder.mutation({
       query: ({ messageId }) => ({ url: `/messages/${messageId}`, method: 'DELETE' }),
-      invalidatesTags: (_, __, { messageId, chatId }) => [
-        { type: 'Messages', id: chatId },
-        { type: 'Chat', id: chatId },
-        { type: 'ChatList', id: 'ACTIVE' },
-        { type: 'Message', id: messageId },
-      ],
+      invalidatesTags: conversationTags,
     }),
   }),
 })

@@ -1,15 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { useDispatch } from 'react-redux'
-import { authApi } from './authApi.js'
-import { setRestoreFailed, setRestoring, setSignedOut } from './authSlice.js'
+import { refreshAccessToken } from '../../services/api/baseQueryWithReauth.js'
+import { setRestoreFailed, setRestoring } from './authSlice.js'
 
 export const restoreSession = async (dispatch) => {
   dispatch(setRestoring())
   try {
-    await dispatch(authApi.endpoints.refreshSession.initiate()).unwrap()
-    await dispatch(authApi.endpoints.getCurrentUser.initiate(undefined, { forceRefetch: true })).unwrap()
-  } catch (error) {
-    dispatch(error?.status === 401 ? setSignedOut() : setRestoreFailed())
+    await dispatch(refreshAccessToken())
+  } catch {
+    dispatch(setRestoreFailed())
   }
 }
 

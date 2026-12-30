@@ -1,9 +1,10 @@
 import { useSelector } from 'react-redux'
-import { Navigate, Outlet } from 'react-router-dom'
+import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { ROUTES } from '../constants/routes.js'
 import SessionRestoreFailure from './SessionRestoreFailure.jsx'
 
 const PublicOnlyRoute = () => {
+  const { state } = useLocation()
   const status = useSelector((state) => state.auth.status)
 
   if (status === 'restoring') {
@@ -12,7 +13,7 @@ const PublicOnlyRoute = () => {
 
   if (status === 'restoreFailed') return <SessionRestoreFailure />
 
-  return status === 'authenticated' ? <Navigate to={ROUTES.chats} replace /> : <Outlet />
+  return status === 'authenticated' ? <Navigate to={state?.from?.pathname || ROUTES.chats} replace /> : <Outlet />
 }
 
 export default PublicOnlyRoute

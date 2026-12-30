@@ -1,47 +1,69 @@
+import ErrorNotice from '../../../components/ErrorNotice.jsx'
 import { useEffect, useRef, useState } from 'react'
+import { useDispatch, useSelector } from 'react-redux'
+import { updateDraft } from '../../chats/chatUiSlice.js'
 import { ArrowUp, FileText, Paperclip, Square, X } from 'lucide-react'
 import ModelPicker from '../../chats/components/ModelPicker.jsx'
 import { useUploadFileMutation } from '../../files/filesApi.js'
 import { validateAttachment } from '../../files/fileValidation.js'
 import { getErrorMessage } from '../../../services/api/apiError.js'
 
-const MessageComposer = ({ provider = 'GROQ', model, onModelChange, onSend, onStop, isStreaming = false, disabled = false, error = '' }) => {
-  const [content, setContent] = useState('')
-  const [attachments, setAttachments] = useState([])
-  const [attachmentError, setAttachmentError] = useState('')
-  const [isUploading, setIsUploading] = useState(false)
-  const [uploadFile] = useUploadFileMutation()
-  const inputRef = useRef(null)
-  const canSend = content.trim().length > 0 && content.length <= 10000 && !disabled && !isStreaming && !isUploading
-  const attachmentMode = provider === 'GEMINI' ? 'all' : 'none'
-  const acceptsAttachments = attachmentMode !== 'none'
-  const attachmentLimit = 10
-  const attachmentAccept = 'image/*,.pdf,.csv,.log,.markdown,.md,.txt,.json,.xml,.yaml,.yml'
-  const attachmentTitle = acceptsAttachments ? 'Attach files' : 'Choose Gemini to attach files'
-  const composerMessage = error || attachmentError || (isUploading ? 'Uploading attachments...' : '')
+const attachmentLimit = 10
+const attachmentAccept = 'image/*,.pdf,.csv,.log,.markdown,.md,.txt,.json,.xml,.yaml,.yml'
 
-  useEffect(() => {
-    if (attachmentMode !== 'none' || !attachments.length) return
-    setAttachments([])
-    setAttachmentError('Attachments were removed because this model does not support them.')
-  }, [attachmentMode, attachments.length])
+const MessageComposer = ({
+  catalog,
+  chatId,
+  provider,
+  model,
+  onModelChange,
+  onSend,
+  onStop,
+  isStreaming,
+  disabled,
+  progress,
+}) => {
+  const dispatch = useDispatch()
+  const draft = useSelector((state) => state.chatUi.drafts[chatId])
+  const { content = '', attachments = [] } = draft || {}
+  const [attachmentError, setAttachmentError] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [uploadFile] = useUploadFileMutation()
+  const messageInput = useRef(null)
+  const fileInput = useRef(null)
+  const activeUpload = useRef(null)
+  const providers = catalog?.providers || []
+  const attachmentTitle = provider?.attachments
+    ? 'Attach files'
+    : providers.some((item) => item.attachments)
+      ? 'Choose Gemini to attach files'
+      : 'File attachments are unavailable'
+  const canSend = Boolean(
+    provider &&
+    content.trim() &&
+    !disabled &&
+    !isStreaming &&
+    !uploading &&
+    (!attachments.length || provider.attachments),
+  )
+  const warning =
+    attachmentError ||
+    (attachments.length && !provider?.attachments ? 'Choose Gemini or remove these files to send.' : '') ||
+    (providers.length && !provider ? 'This model is unavailable. Choose another to continue.' : '')
+  const status = uploading ? 'Uploading files…' : progress
+
+  useEffect(() => () => activeUpload.current?.abort(), [])
 
   const handleFiles = async (event) => {
-    const selectedFiles = Array.from(event.target.files || [])
+    const files = Array.from(event.target.files || [])
     event.target.value = ''
-    if (!selectedFiles.length) return
-
+    if (!files.length || uploading || disabled || !provider?.attachments) return
     const remaining = attachmentLimit - attachments.length
-    const attachmentNoun = attachmentMode === 'images' ? 'images' : 'attachments'
-    let firstError = selectedFiles.length > remaining ? `A message can have up to ${attachmentLimit} ${attachmentNoun}.` : ''
-    if (remaining <= 0) {
-      setAttachmentError(firstError || `A message can have up to ${attachmentLimit} ${attachmentNoun}.`)
-      return
-    }
-
+    let firstError = files.length > remaining ? 'Attach up to 10 files per message.' : ''
     setAttachmentError('')
-    setIsUploading(true)
-    for (const file of selectedFiles.slice(0, remaining)) {
+    setUploading(true)
+    const uploadedFiles = [...attachments]
+    for (const file of files.slice(0, remaining)) {
       const validationError = validateAttachment(file)
       if (validationError) {
         firstError ||= validationError
@@ -49,59 +71,159 @@ const MessageComposer = ({ provider = 'GROQ', model, onModelChange, onSend, onSt
       }
 
       try {
-        const uploadedFile = await uploadFile(file).unwrap()
-        if (!uploadedFile?._id || uploadedFile.status !== 'READY') {
+        activeUpload.current = uploadFile(file)
+        const uploaded = await activeUpload.current.unwrap()
+        if (!uploaded?._id || uploaded.status !== 'READY') {
           firstError ||= `${file.name} did not finish uploading.`
           continue
         }
-        setAttachments((current) => current.length < attachmentLimit && !current.some(({ _id }) => _id === uploadedFile._id)
-          ? [...current, uploadedFile]
-          : current)
+        uploadedFiles.push(uploaded)
+        dispatch(updateDraft({ chatId, attachments: [...uploadedFiles] }))
       } catch (uploadError) {
+        if (uploadError?.name === 'AbortError') break
         firstError ||= getErrorMessage(uploadError, `Could not upload ${file.name}.`)
+      } finally {
+        activeUpload.current = null
       }
     }
-    setIsUploading(false)
+    setUploading(false)
     setAttachmentError(firstError)
   }
 
-  const submit = async (event) => {
+  const submit = (event) => {
     event.preventDefault()
     if (!canSend) return
-    const sentContent = content.trim()
-    const succeeded = await onSend(sentContent, attachments)
-    if (succeeded) {
-      setContent('')
-      setAttachments([])
-      setAttachmentError('')
-    }
+    setAttachmentError('')
+    onSend(content.trim(), attachments)
+    messageInput.current?.focus({ preventScroll: true })
   }
 
   const handleKeyDown = (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      event.currentTarget.form?.requestSubmit()
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+    if (window.matchMedia('(pointer: coarse)').matches && !event.ctrlKey && !event.metaKey) return
+    event.preventDefault()
+    if (canSend) event.currentTarget.form?.requestSubmit()
+  }
+
+  const chooseModel = (next) => {
+    if (attachments.length && !providers.find(({ id }) => id === next.provider)?.attachments) {
+      setAttachmentError('Remove the files before switching to a text-only model.')
+      return
     }
+    setAttachmentError('')
+    onModelChange(next)
+  }
+
+  const removeAttachment = (id) => {
+    dispatch(updateDraft({ chatId, attachments: attachments.filter((file) => file._id !== id) }))
+    setAttachmentError('')
   }
 
   return (
-    <div className="shrink-0 px-5 pb-5 pt-4 sm:px-8">
+    <div className="composer shrink-0 px-5 pb-5 pt-4 sm:px-8">
       <form className="mx-auto max-w-3xl" onSubmit={submit}>
-        {attachments.length > 0 && <ul aria-label="Attachments" className="mb-2 flex flex-wrap gap-2">
-          {attachments.map((file) => <li className="flex max-w-full items-center gap-2 border border-white/10 bg-[#191b17] px-2 py-1.5 text-xs text-[#cbc8bf]" key={file._id}>
-            <FileText aria-hidden="true" className="shrink-0 text-[#d8f36a]" size={14} /><span className="max-w-48 truncate">{file.originalName || file.fileName}</span>
-            <button aria-label={`Remove ${file.originalName || file.fileName}`} className="grid size-6 shrink-0 place-items-center text-[#92958c] hover:text-[#f07865]" disabled={isUploading || isStreaming} onClick={() => setAttachments((current) => current.filter(({ _id }) => _id !== file._id))} title="Remove attachment" type="button"><X size={14} /></button>
-          </li>)}
-        </ul>}
-        {composerMessage && <p aria-live="polite" className={`mb-2 rounded-lg border px-3 py-2 text-xs leading-5 ${error || attachmentError ? 'border-[#f07865]/30 bg-[#f07865]/10 text-[#f5a89b]' : 'border-white/10 bg-white/5 text-[#92958c]'}`}>{composerMessage}</p>}
-        <div className="flex items-end gap-3 border border-white/15 bg-[#191b17] p-3 focus-within:border-[#d8f36a]/70">
-          <input ref={inputRef} accept={attachmentAccept} className="sr-only" disabled={!acceptsAttachments || isUploading || isStreaming} multiple onChange={handleFiles} type="file" />
-          <button aria-label="Attach files" className="grid size-10 shrink-0 place-items-center text-[#92958c] hover:bg-white/5 hover:text-[#d8f36a] disabled:cursor-not-allowed disabled:opacity-40" disabled={!acceptsAttachments || disabled || isStreaming || isUploading || attachments.length >= attachmentLimit} onClick={() => inputRef.current?.click()} title={attachmentTitle} type="button"><Paperclip size={18} /></button>
-          <textarea aria-label="Message" className="aira-scrollbar max-h-48 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-1 py-2 text-[15px] leading-6 text-[#f4f0e8] outline-none placeholder:text-[#777a72] disabled:opacity-60" disabled={disabled || isStreaming} maxLength={10000} onChange={(event) => setContent(event.target.value)} onKeyDown={handleKeyDown} placeholder="Write a message..." value={content} />
-          <ModelPicker disabled={disabled || isStreaming} onChange={onModelChange} value={model} />
-          {isStreaming ? <button aria-label="Stop response" className="grid size-10 shrink-0 place-items-center bg-[#f07865] text-[#171310] transition hover:bg-[#ff9582]" onClick={onStop} title="Stop response" type="button"><Square size={15} fill="currentColor" /></button> : <button aria-label="Send message" className="grid size-10 shrink-0 place-items-center bg-[#d8f36a] text-[#111310] transition hover:bg-[#e5ff85] disabled:bg-white/10 disabled:text-[#777a72]" disabled={!canSend} title="Send message" type="submit"><ArrowUp size={18} /></button>}
+        {attachments.length > 0 && (
+          <ul
+            aria-label="Attachments"
+            className="aira-scrollbar mb-2 flex max-h-[20cqh] flex-wrap gap-2 overflow-y-auto"
+          >
+            {attachments.map((file) => (
+              <li
+                className="flex max-w-full items-center gap-2 border border-white/10 bg-[#191b17] px-2 py-1.5 text-xs text-[#cbc8bf]"
+                key={file._id}
+              >
+                <FileText aria-hidden="true" className="shrink-0 text-[#d8f36a]" size={14} />
+                <span className="max-w-48 truncate">{file.originalName || file.fileName}</span>
+                <button
+                  aria-label={`Remove ${file.originalName || file.fileName}`}
+                  className="grid size-6 shrink-0 place-items-center text-[#92958c] hover:text-[#f07865]"
+                  disabled={uploading || isStreaming}
+                  onClick={() => removeAttachment(file._id)}
+                  title="Remove attachment"
+                  type="button"
+                >
+                  <X size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <ErrorNotice message={warning} onDismiss={() => setAttachmentError('')} />
+        {status && (
+          <p
+            aria-live="polite"
+            className="aira-scrollbar mb-2 max-h-[18cqh] overflow-y-auto rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs leading-5 text-[#92958c]"
+          >
+            {status}
+          </p>
+        )}
+        <div className="flex items-end gap-3 max-[360px]:gap-1 border border-white/15 bg-[#191b17] p-3 focus-within:border-[#d8f36a]/70">
+          <input
+            ref={fileInput}
+            accept={attachmentAccept}
+            className="hidden"
+            disabled={!provider?.attachments || uploading || isStreaming}
+            multiple
+            onChange={handleFiles}
+            type="file"
+          />
+          <button
+            aria-label="Attach files"
+            className="grid size-10 shrink-0 place-items-center text-[#92958c] hover:bg-white/5 hover:text-[#d8f36a] disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={
+              !provider?.attachments ||
+              disabled ||
+              isStreaming ||
+              uploading ||
+              attachments.length >= attachmentLimit
+            }
+            onClick={() => fileInput.current?.click()}
+            title={attachmentTitle}
+            type="button"
+          >
+            <Paperclip size={18} />
+          </button>
+          <textarea
+            ref={messageInput}
+            aria-label="Message"
+            className="aira-scrollbar max-h-48 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-1 py-2 text-[15px] leading-6 text-[#f4f0e8] outline-none placeholder:text-[#777a72]"
+            maxLength={10000}
+            onChange={(event) => dispatch(updateDraft({ chatId, content: event.target.value }))}
+            onKeyDown={handleKeyDown}
+            placeholder="Write a message..."
+            value={content}
+          />
+          <ModelPicker
+            disabled={disabled || isStreaming || uploading}
+            providers={providers}
+            onChange={chooseModel}
+            value={model}
+          />
+          {isStreaming ? (
+            <button
+              aria-label="Stop response"
+              className="grid size-10 shrink-0 place-items-center bg-[#f07865] text-[#171310] transition hover:bg-[#ff9582]"
+              onClick={onStop}
+              title="Stop response"
+              type="button"
+            >
+              <Square size={15} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              aria-label="Send message"
+              className="grid size-10 shrink-0 place-items-center bg-[#d8f36a] text-[#111310] transition hover:bg-[#e5ff85] disabled:bg-white/10 disabled:text-[#777a72]"
+              disabled={!canSend}
+              title="Send message"
+              type="submit"
+            >
+              <ArrowUp size={18} />
+            </button>
+          )}
         </div>
-        <footer className="mt-2 text-center font-mono text-[10px] uppercase tracking-wider text-[#777a72]">© {new Date().getFullYear()} AIRA AI. All rights reserved.</footer>
+        <footer className="mt-2 text-center font-mono text-[10px] uppercase tracking-wider text-[#777a72]">
+          © {new Date().getFullYear()} AIRA AI. All rights reserved.
+        </footer>
       </form>
     </div>
   )

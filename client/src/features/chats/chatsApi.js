@@ -2,6 +2,9 @@ import { apiSlice } from '../../services/api/apiSlice.js'
 
 export const chatsApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
+    getModels: builder.query({
+      query: () => '/chats/models',
+    }),
     getChats: builder.query({
       query: (params = {}) => ({ url: '/chats', params: { page: 1, limit: 30, ...params } }),
       providesTags: (result) => [
@@ -64,6 +67,7 @@ export const chatsApi = apiSlice.injectEndpoints({
 })
 
 export const {
+  useGetModelsQuery,
   useGetChatsQuery,
   useGetChatQuery,
   useGetArchivedChatsQuery,
